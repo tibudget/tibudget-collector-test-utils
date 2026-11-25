@@ -1,12 +1,16 @@
 package com.tibudget.test.simulator;
 
+import com.tibudget.test.diagnostics.DiagnosticRedactor;
+import com.tibudget.test.runner.CollectorInputs;
+import com.tibudget.test.runner.EncryptedInputStore;
+import com.tibudget.test.runner.CollectState;
 import com.tibudget.api.CollectorPlugin;
 import com.tibudget.api.CounterpartyProvider;
 import com.tibudget.api.OTPProvider;
 import com.tibudget.api.exceptions.MessagesException;
 import com.tibudget.dto.*;
-import com.tibudget.test.AdvancedCookieJar;
-import com.tibudget.test.OkHttpInternetProvider;
+import com.tibudget.test.CookieJarPersistent;
+import com.tibudget.test.InternetProviderOkHttp;
 import com.tibudget.test.PDFToolsProviderPDFBox;
 import javafx.animation.*;
 import javafx.application.Application;
@@ -52,19 +56,20 @@ public final class SimulatorWindow extends Application {
     private static final int MAX_REQUESTS = 1000;
     private static final int MAX_LOG_CHARACTERS = 200_000;
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault());
+    private final SimulatorMessages text = SimulatorMessages.system();
     private final DiagnosticRedactor redactor = new DiagnosticRedactor();
     private final Queue<String> logQueue = new ConcurrentLinkedQueue<>();
-    private final Queue<NetworkInspector.Exchange> networkQueue = new ConcurrentLinkedQueue<>();
-    private final ObservableList<NetworkInspector.Exchange> exchanges = FXCollections.observableArrayList();
+    private final Queue<InterceptorNetworkInspector.Exchange> networkQueue = new ConcurrentLinkedQueue<>();
+    private final ObservableList<InterceptorNetworkInspector.Exchange> exchanges = FXCollections.observableArrayList();
     private final TreeItem<FinancialRow> recurringRoot = new TreeItem<>();
     private final TreeItem<FinancialRow> accountRoot = new TreeItem<>();
     private final TreeTableView<FinancialRow> accountTable = new TreeTableView<>(accountRoot);
     private final TreeTableView<FinancialRow> recurringTable = new TreeTableView<>(recurringRoot);
-    private final TableView<NetworkInspector.Exchange> networkTable = new TableView<>();
-    private final TextArea logs = textArea("Collector logs will appear here when you run a collect.");
-    private final TextArea objectDetails = textArea("Select an account, a transaction or a recurring payment to inspect every field.");
+    private final TableView<InterceptorNetworkInspector.Exchange> networkTable = new TableView<>();
+    private final TextArea logs = textArea(text.get("logs.placeholder"));
+    private final TextArea objectDetails = textArea(text.get("object.placeholder"));
     private final ListView<FileDto> attachments = new ListView<>();
-    private final Label status = new Label("Ready to configure");
+    private final Label status = new Label(text.get("status.configure"));
     private final Label progressLabel = new Label("0%");
     private final Label elapsed = new Label("00:00");
     private final Label accountCount = new Label("0");
@@ -72,21 +77,22 @@ public final class SimulatorWindow extends Application {
     private final Label recurringCount = new Label("0");
     private final Label requestCount = new Label("0");
     private final ProgressBar progress = new ProgressBar(0);
-    private final Button run = new Button("▶  Run");
+    private final Button run = new Button(text.get("button.collect"));
     private final Circle recordIcon = new Circle(5, Color.web("#df3348"));
-    private final Button record = new Button("Run & Record", recordIcon);
+    private final Button record = new Button(text.get("button.record"), recordIcon);
     private final Hyperlink scenarioLink = new Hyperlink();
     private FadeTransition recordingAnimation;
-    private SimulatorSettings savedSettings;
-    private final Button scratch = new Button("Run from scratch");
-    private final Button stopButton = new Button("■  Stop");
-    private final Button aboutButton = new Button("À propos");
-    private final Button settingsButton = new Button("⚙  Settings");
-    private final CheckBox followLogs = new CheckBox("Follow");
+    private EncryptedInputStore savedSettings;
+    private final Button scratch = new Button(text.get("button.fresh"));
+    private final Button stopButton = new Button(text.get("button.stop"));
+    private final Button aboutButton = new Button(text.get("button.about"));
+    private final Button settingsButton = new Button(text.get("button.settings"));
+    private final CheckBox followLogs = new CheckBox(text.get("button.follow"));
     private final Map<String, String> counterparties = new HashMap<>();
     private Map<String, Object> inputValues = new LinkedHashMap<>();
     private Supplier<CollectorPlugin> factory;
-    private SimulatorInputs inputForm;
+    private CollectorInputs inputs;
+    private CollectorInputsDialog inputDialog;
     private ResourceBundle messages;
     private Stage window;
     private Path directory;
@@ -111,8 +117,9 @@ public final class SimulatorWindow extends Application {
     @Override
     public void start(Stage stage) {
         window = stage;
-        stage.setTitle("Tibu · Collector Simulator");
+        stage.setTitle(text.get("window.title"));
         try {
+            stage.getIcons().add(new Image(Objects.requireNonNull(getClass().getResource("application-icon.png")).toExternalForm()));
             startupLog("INFO", "Starting simulator: Java " + System.getProperty("java.version") + ", JavaFX " + System.getProperty("javafx.runtime.version"));
             startupLog("INFO", "Simulator classes loaded from " + getClass().getProtectionDomain().getCodeSource().getLocation());
             startupLog("INFO", "Discovering CollectorPlugin providers.");
@@ -123,20 +130,21 @@ public final class SimulatorWindow extends Application {
             factory = providers.getFirst()::get;
             CollectorPlugin collector = factory.get();
             try {
-                messages = ResourceBundle.getBundle("messages", Locale.getDefault(), collector.getClass().getClassLoader());
+                messages = ResourceBundle.getBundle("messages", Locale.getDefault(Locale.Category.DISPLAY), collector.getClass().getClassLoader());
             } catch (MissingResourceException ignored) {
                 startupLog("WARN", "No collector messages bundle for locale " + Locale.getDefault());
                 // A collector without translations can still be inspected using its class name and input names.
             }
             directory = Path.of("target", "com/tibudget/test", collector.getClass().getName());
             startupLog("INFO", "Reading collector inputs.");
-            inputForm = new SimulatorInputs(factory, messages);
+            inputs = new CollectorInputs(factory, messages);
+            inputDialog = new CollectorInputsDialog(inputs, messages, text);
             try {
-                savedSettings = new SimulatorSettings(Path.of(System.getProperty("user.home"), ".config", "tibudget", "simulator"), collector.getClass().getName());
+                savedSettings = new EncryptedInputStore(Path.of(System.getProperty("user.home"), ".config", "tibudget", "simulator"), collector.getClass().getName());
                 var saved = savedSettings.load();
                 if (!saved.isEmpty()) {
-                    inputValues = inputForm.restore(saved, redactor);
-                    inputForm.protect(inputValues, redactor);
+                    inputValues = inputs.restore(saved, redactor);
+                    inputs.protect(inputValues, redactor);
                     configured = true;
                     startupLog("INFO", "Encrypted collector inputs restored.");
                 }
@@ -201,8 +209,8 @@ public final class SimulatorWindow extends Application {
             settingsButton.setOnAction(event -> showSettings());
             aboutButton.setOnAction(event -> showAbout());
             setBusy(false);
-            if (configured) setStatus("Configured · ready to run", "ready");
-            if (openId) setStatus("OpenID is not supported yet", "warning");
+            if (configured) setStatus(text.get("status.ready"), "ready");
+            if (openId) setStatus(text.get("status.openid"), "warning");
             pulse = new Timeline(new KeyFrame(Duration.millis(200), event -> refreshDiagnostics()));
             pulse.setCycleCount(Animation.INDEFINITE);
             pulse.play();
@@ -234,8 +242,9 @@ public final class SimulatorWindow extends Application {
             startupLog("INFO", "Simulator ready. Configure inputs in Settings, then start a collect.");
         } catch (Exception | LinkageError | ServiceConfigurationError failure) {
             startupLog("ERROR", "Simulator startup failed:\n" + stackTrace(failure));
-            Alert alert = new Alert(Alert.AlertType.ERROR, failure.getMessage(), ButtonType.CLOSE);
-            alert.setTitle("Cannot start the simulator");
+            Alert alert = new Alert(Alert.AlertType.ERROR, text.get("error.start.message", failure.getClass().getSimpleName()), ButtonType.CLOSE);
+            alert.setTitle(text.get("error.start.title"));
+            localizeButtons(alert);
             alert.showAndWait();
             Platform.exit();
         }
@@ -244,7 +253,7 @@ public final class SimulatorWindow extends Application {
     private Node header(CollectorPlugin collector) {
         Label name = new Label(message("title", collector.getClass().getSimpleName()));
         name.getStyleClass().add("collector-title");
-        Label description = new Label(message("description.long", message("description", "Inspect, run and debug your collector.")));
+        Label description = new Label(message("description.long", message("description", text.get("collector.description"))));
         description.setWrapText(true);
         description.getStyleClass().add("description");
         Label implementation = new Label(collector.getClass().getName());
@@ -256,9 +265,10 @@ public final class SimulatorWindow extends Application {
         try (InputStream stream = collector.getClass().getClassLoader().getResourceAsStream("logo.png")) {
             if (stream != null) {
                 ImageView image = new ImageView(new Image(stream));
-                image.setFitWidth(56);
-                image.setFitHeight(56);
+                image.setFitWidth(72);
+                image.setFitHeight(72);
                 image.setPreserveRatio(true);
+                image.setSmooth(true);
                 logo.getChildren().setAll(image);
             }
         } catch (IOException failure) {
@@ -287,7 +297,7 @@ public final class SimulatorWindow extends Application {
         elapsed.getStyleClass().add("muted");
         HBox progressRow = new HBox(12, progress, progressLabel, elapsed);
         progressRow.setAlignment(Pos.CENTER_LEFT);
-        HBox metrics = new HBox(12, metric("ACCOUNTS", accountCount), metric("TRANSACTIONS", transactionCount), metric("RECURRING", recurringCount), metric("REQUESTS", requestCount));
+        HBox metrics = new HBox(12, metric(text.get("metric.accounts"), accountCount), metric(text.get("metric.transactions"), transactionCount), metric(text.get("metric.recurring"), recurringCount), metric(text.get("metric.requests"), requestCount));
         for (Node child : metrics.getChildren()) HBox.setHgrow(child, Priority.ALWAYS);
         VBox heading = new VBox(8, identityRow, controls, scenarioLink, progressRow, metrics);
         heading.getStyleClass().add("heading");
@@ -308,55 +318,55 @@ public final class SimulatorWindow extends Application {
         accountTable.setId("accountTable");
         accountTable.setShowRoot(false);
         accountTable.setColumnResizePolicy(TreeTableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
-        accountTable.setPlaceholder(new Label("Run a collect to inspect accounts and their transactions."));
-        treeColumn(accountTable, "Account / transaction", 270, row -> row.label());
-        treeColumn(accountTable, "ID", 160, row -> row.id());
-        treeColumn(accountTable, "Type", 110, row -> row.type());
-        treeColumn(accountTable, "Date", 150, row -> row.date());
-        treeColumn(accountTable, "State", 100, row -> row.state());
-        treeColumn(accountTable, "Amount / balance", 145, row -> row.amount());
-        treeColumn(accountTable, "Files", 60, row -> row.files());
+        accountTable.setPlaceholder(new Label(text.get("accounts.placeholder")));
+        treeColumn(accountTable, text.get("column.account"), 270, row -> row.label());
+        treeColumn(accountTable, text.get("column.id"), 160, row -> row.id());
+        treeColumn(accountTable, text.get("column.type"), 110, row -> row.type());
+        treeColumn(accountTable, text.get("column.date"), 150, row -> row.date());
+        treeColumn(accountTable, text.get("column.state"), 100, row -> row.state());
+        treeColumn(accountTable, text.get("column.balance"), 145, row -> row.amount());
+        treeColumn(accountTable, text.get("column.files"), 60, row -> row.files());
         accountTable.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, selected) -> {
             if (selected != null && selected.getValue() != null) showObject(selected.getValue().value);
         });
         recurringTable.setId("recurringTable");
         recurringTable.setShowRoot(false);
         recurringTable.setColumnResizePolicy(TreeTableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
-        recurringTable.setPlaceholder(new Label("Run a collect to inspect recurring payments and their linked transactions."));
-        treeColumn(recurringTable, "Recurring payment / transaction", 270, FinancialRow::label);
-        treeColumn(recurringTable, "ID", 150, FinancialRow::id);
-        treeColumn(recurringTable, "Account UUID", 160, FinancialRow::accountUuid);
-        treeColumn(recurringTable, "Amount", 130, FinancialRow::amount);
-        treeColumn(recurringTable, "Every", 110, FinancialRow::recurrence);
-        treeColumn(recurringTable, "State", 100, FinancialRow::state);
-        treeColumn(recurringTable, "Start / debit date", 150, FinancialRow::date);
-        treeColumn(recurringTable, "End", 150, FinancialRow::endDate);
-        treeColumn(recurringTable, "Files", 60, FinancialRow::files);
+        recurringTable.setPlaceholder(new Label(text.get("recurring.placeholder")));
+        treeColumn(recurringTable, text.get("column.recurring"), 270, FinancialRow::label);
+        treeColumn(recurringTable, text.get("column.id"), 150, FinancialRow::id);
+        treeColumn(recurringTable, text.get("column.accountUuid"), 160, FinancialRow::accountUuid);
+        treeColumn(recurringTable, text.get("column.amount"), 130, FinancialRow::amount);
+        treeColumn(recurringTable, text.get("column.every"), 110, FinancialRow::recurrence);
+        treeColumn(recurringTable, text.get("column.state"), 100, FinancialRow::state);
+        treeColumn(recurringTable, text.get("column.start"), 150, FinancialRow::date);
+        treeColumn(recurringTable, text.get("column.end"), 150, FinancialRow::endDate);
+        treeColumn(recurringTable, text.get("column.files"), 60, FinancialRow::files);
         recurringTable.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, selected) -> {
             if (selected != null && selected.getValue() != null) showObject(selected.getValue().value);
         });
-        TabPane resultTabs = tabs(tab("Accounts & transactions", accountTable), tab("Recurring payments", recurringTable));
+        TabPane resultTabs = tabs(tab(text.get("tab.accounts"), accountTable), tab(text.get("tab.recurring"), recurringTable));
         resultTabs.setId("resultTabs");
-        VBox resultPanel = panel("Collected data", "Accounts and recurring payments expand to show their linked transactions. Select any row for all fields.", resultTabs);
+        VBox resultPanel = panel(text.get("panel.results"), text.get("panel.results.help"), resultTabs);
         attachments.setPrefHeight(90);
-        attachments.setPlaceholder(new Label("No attached files"));
+        attachments.setPlaceholder(new Label(text.get("files.empty")));
         attachments.setCellFactory(list -> new ListCell<>() {
             @Override protected void updateItem(FileDto file, boolean empty) {
                 super.updateItem(file, empty);
                 setText(empty || file == null ? null : file.getType() + " · " + file.getLabel());
             }
         });
-        Button open = new Button("Open selected document ↗");
+        Button open = new Button(text.get("button.document"));
         open.disableProperty().bind(attachments.getSelectionModel().selectedItemProperty().isNull());
         open.setOnAction(event -> {
             FileDto file = attachments.getSelectionModel().getSelectedItem();
-            if (file.getFile() == null || !file.getFile().isFile()) showError("Document unavailable", "The local file no longer exists.");
+            if (file.getFile() == null || !file.getFile().isFile()) showError(text.get("error.document.title"), text.get("error.document.message"));
             else getHostServices().showDocument(file.getFile().toURI().toString());
         });
         objectDetails.setId("objectDetails");
         VBox detailContent = new VBox(10, objectDetails, attachments, open);
         VBox.setVgrow(objectDetails, Priority.ALWAYS);
-        VBox detailPanel = panel("Object inspector", "Complete DTO fields, nested items, payments and metadata.", detailContent);
+        VBox detailPanel = panel(text.get("panel.object"), text.get("panel.object.help"), detailContent);
         detailPanel.setMinWidth(230);
         SplitPane split = new SplitPane(resultPanel, detailPanel);
         split.setDividerPositions(.72);
@@ -365,23 +375,23 @@ public final class SimulatorWindow extends Application {
 
     private Node networkPanel() {
         TextField search = new TextField();
-        search.setPromptText("Filter by URL, method or HTTP status…");
+        search.setPromptText(text.get("network.filter"));
         search.setId("networkFilter");
-        FilteredList<NetworkInspector.Exchange> filtered = new FilteredList<>(exchanges);
-        search.textProperty().addListener((observable, oldValue, value) -> filtered.setPredicate(exchange -> (exchange.method() + " " + exchange.url() + " " + exchange.statusText()).toLowerCase(Locale.ROOT).contains(value.toLowerCase(Locale.ROOT))));
-        SortedList<NetworkInspector.Exchange> sorted = new SortedList<>(filtered);
+        FilteredList<InterceptorNetworkInspector.Exchange> filtered = new FilteredList<>(exchanges);
+        search.textProperty().addListener((observable, oldValue, value) -> filtered.setPredicate(exchange -> (exchange.method() + " " + exchange.url() + " " + exchange.statusText(text)).toLowerCase(Locale.ROOT).contains(value.toLowerCase(Locale.ROOT))));
+        SortedList<InterceptorNetworkInspector.Exchange> sorted = new SortedList<>(filtered);
         sorted.comparatorProperty().bind(networkTable.comparatorProperty());
         networkTable.setItems(sorted);
         networkTable.setId("networkTable");
         networkTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
-        networkTable.setPlaceholder(new Label("Actual HTTP exchanges, including redirects, appear during the collect."));
+        networkTable.setPlaceholder(new Label(text.get("network.placeholder")));
         column(networkTable, "#", 40, value -> Long.toString(value.id()));
-        column(networkTable, "Method", 70, NetworkInspector.Exchange::method);
-        column(networkTable, "Status", 65, NetworkInspector.Exchange::statusText);
-        column(networkTable, "URL", 320, NetworkInspector.Exchange::url);
-        column(networkTable, "Time", 80, value -> value.status() == null ? "…" : value.milliseconds() + " ms");
-        column(networkTable, "Size", 70, value -> value.bytes() < 0 ? "—" : value.bytes() + " B");
-        Button inspect = new Button("Inspect exchange ↗");
+        column(networkTable, text.get("column.method"), 70, InterceptorNetworkInspector.Exchange::method);
+        column(networkTable, text.get("column.status"), 65, exchange -> exchange.statusText(text));
+        column(networkTable, "URL", 320, InterceptorNetworkInspector.Exchange::url);
+        column(networkTable, text.get("column.time"), 80, value -> value.status() == null ? "…" : value.milliseconds() + " ms");
+        column(networkTable, text.get("column.size"), 70, value -> value.bytes() < 0 ? "—" : value.bytes() + " B");
+        Button inspect = new Button(text.get("button.inspect"));
         inspect.disableProperty().bind(networkTable.getSelectionModel().selectedItemProperty().isNull());
         inspect.setOnAction(event -> inspectExchange(networkTable.getSelectionModel().getSelectedItem()));
         networkTable.setOnMouseClicked(event -> {
@@ -391,7 +401,7 @@ public final class SimulatorWindow extends Application {
         HBox.setHgrow(search, Priority.ALWAYS);
         VBox content = new VBox(10, tools, networkTable);
         VBox.setVgrow(networkTable, Priority.ALWAYS);
-        return panel("HTTP requests", "Select a request to inspect headers and body. Authentication secrets are hidden.", content);
+        return panel(text.get("panel.network"), text.get("panel.network.help"), content);
     }
 
     private Node logPanel() {
@@ -402,21 +412,21 @@ public final class SimulatorWindow extends Application {
         level.setValue("INFO");
         level.setOnAction(event -> Logger.getLogger("").setLevel(Level.parse(level.getValue())));
         followLogs.setSelected(true);
-        Button clear = new Button("Clear");
+        Button clear = new Button(text.get("button.clear"));
         clear.setOnAction(event -> logs.clear());
         HBox tools = new HBox(10, level, followLogs, spacer(), clear);
         tools.setAlignment(Pos.CENTER_LEFT);
         VBox content = new VBox(10, tools, logs);
         VBox.setVgrow(logs, Priority.ALWAYS);
-        return panel("Live logs", "Collector logs, standard output and errors in one place.", content);
+        return panel(text.get("panel.logs"), text.get("panel.logs.help"), content);
     }
 
-    private void inspectExchange(NetworkInspector.Exchange selected) {
+    private void inspectExchange(InterceptorNetworkInspector.Exchange selected) {
         if (selected == null) return;
         Dialog<Void> dialog = new Dialog<>();
         dialog.initOwner(window);
         dialog.initModality(Modality.NONE);
-        dialog.setTitle("HTTP " + selected.method() + " · " + selected.statusText());
+        dialog.setTitle("HTTP " + selected.method() + " · " + selected.statusText(text));
         dialog.setHeaderText(selected.method() + " " + selected.url());
         dialog.setResizable(true);
         dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
@@ -430,26 +440,27 @@ public final class SimulatorWindow extends Application {
         TextArea jsonPreview = textArea("");
         jsonPreview.setId("jsonResponsePreview");
         StackPane previewContent = new StackPane(htmlPreview, jsonPreview);
-        Tab previewTab = tab("Preview", previewContent);
-        Button openUrl = new Button("Open URL in browser ↗");
+        Tab previewTab = tab(text.get("tab.preview"), previewContent);
+        Button openUrl = new Button(text.get("button.browser"));
         openUrl.setId("openRequestUrl");
-        openUrl.setTooltip(new Tooltip("Open the displayed GET URL using the browser's own session. URLs with hidden authentication values cannot be opened."));
+        openUrl.setTooltip(new Tooltip(text.get("browser.help")));
         openUrl.setOnAction(event -> {
-            NetworkInspector.Exchange current = exchanges.stream().filter(exchange -> exchange.id() == selected.id()).findFirst().orElse(selected);
-            if (HtmlResponsePreview.canOpenUrl(current.method(), current.url())) getHostServices().showDocument(current.url());
+            InterceptorNetworkInspector.Exchange current = exchanges.stream().filter(exchange -> exchange.id() == selected.id()).findFirst().orElse(selected);
+            if (HttpResponsePreview.canOpenUrl(current.method(), current.url())) getHostServices().showDocument(current.url());
         });
         String[] loadedHtml = {null};
         Runnable refresh = () -> {
-            NetworkInspector.Exchange current = exchanges.stream().filter(exchange -> exchange.id() == selected.id()).findFirst().orElse(selected);
-            dialog.setTitle("HTTP " + current.method() + " · " + current.statusText());
-            boolean html = current.status() != null && HtmlResponsePreview.isHtml(current.responseHeaders(), current.responseBody());
-            String title = html ? HtmlResponsePreview.pageTitle(current.responseBody()) : "";
-            summary.setText((html ? "Page title: " + (title.isBlank() ? "(no title)" : title) + "\n" : "") + "Started: " + current.date() + "\nStatus: " + current.statusText() + "\nDuration: " + current.milliseconds() + " ms\nSize: " + current.bytes() + " bytes\n" + current.error());
+            InterceptorNetworkInspector.Exchange current = exchanges.stream().filter(exchange -> exchange.id() == selected.id()).findFirst().orElse(selected);
+            dialog.setTitle("HTTP " + current.method() + " · " + current.statusText(text));
+            boolean html = current.status() != null && HttpResponsePreview.isHtml(current.responseHeaders(), current.responseBody());
+            String title = html ? HttpResponsePreview.pageTitle(current.responseBody()) : "";
+            summary.setText((html ? text.get("preview.pageTitle", title.isBlank() ? text.get("preview.noTitle") : title) + "\n" : "")
+                    + text.get("network.summary", current.date(), current.statusText(text), current.milliseconds(), current.bytes(), current.error()));
             request.setText(current.requestHeaders() + "\n" + current.requestBody());
-            response.setText(current.responseHeaders() + "\n" + current.responseBody());
-            String json = !html && current.status() != null ? HtmlResponsePreview.formattedJson(current.responseBody()) : null;
+            response.setText(current.responseHeaders() + "\n" + current.responseBody().replace(InterceptorNetworkInspector.TRUNCATION_NOTICE, text.get("preview.truncated")));
+            String json = !html && current.status() != null ? HttpResponsePreview.formattedJson(current.responseBody()) : null;
             previewTab.setDisable(!html && json == null);
-            openUrl.setDisable(!HtmlResponsePreview.canOpenUrl(current.method(), current.url()));
+            openUrl.setDisable(!HttpResponsePreview.canOpenUrl(current.method(), current.url()));
             htmlPreview.setVisible(html);
             htmlPreview.setManaged(html);
             jsonPreview.setVisible(!html);
@@ -457,17 +468,17 @@ public final class SimulatorWindow extends Application {
             jsonPreview.setText(json == null ? "" : json);
             if (html && previewTab.isSelected() && !Objects.equals(loadedHtml[0], current.responseBody())) {
                 loadedHtml[0] = current.responseBody();
-                htmlPreview.getEngine().loadContent(HtmlResponsePreview.render(redactor.body(current.responseBody())), "text/html");
+                htmlPreview.getEngine().loadContent(HttpResponsePreview.render(redactor.body(current.responseBody()), text), "text/html");
             }
         };
-        javafx.collections.ListChangeListener<NetworkInspector.Exchange> updates = change -> refresh.run();
+        javafx.collections.ListChangeListener<InterceptorNetworkInspector.Exchange> updates = change -> refresh.run();
         exchanges.addListener(updates);
         dialog.setOnHidden(event -> {
             exchanges.removeListener(updates);
             htmlPreview.getEngine().load(null);
         });
         refresh.run();
-        TabPane details = tabs(tab("Summary", summary), tab("Request", request), tab("Response", response), previewTab);
+        TabPane details = tabs(tab(text.get("tab.summary"), summary), tab(text.get("tab.request"), request), tab(text.get("tab.response"), response), previewTab);
         // TabPane selection changes before Tab.isSelected(); load after the tab itself becomes selected.
         previewTab.selectedProperty().addListener((observable, oldValue, selectedPreview) -> {
             if (selectedPreview) refresh.run();
@@ -476,6 +487,7 @@ public final class SimulatorWindow extends Application {
         VBox content = new VBox(10, new HBox(openUrl), details);
         VBox.setVgrow(details, Priority.ALWAYS);
         dialog.getDialogPane().setContent(content);
+        localizeButtons(dialog);
         dialog.show();
     }
 
@@ -483,52 +495,40 @@ public final class SimulatorWindow extends Application {
         Dialog<Void> dialog = new Dialog<>();
         dialog.initOwner(window);
         dialog.initModality(Modality.NONE);
-        dialog.setTitle("À propos");
-        dialog.setHeaderText("Tibu Collector Simulator");
+        dialog.setTitle(text.get("button.about"));
+        dialog.setHeaderText(text.get("about.title"));
+        ImageView icon = new ImageView(new Image(Objects.requireNonNull(getClass().getResource("icon-tibu.png")).toExternalForm()));
+        icon.setFitWidth(96);
+        icon.setFitHeight(96);
+        icon.setPreserveRatio(true);
+        icon.setSmooth(true);
+        dialog.setGraphic(icon);
         dialog.setResizable(true);
         dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
         dialog.getDialogPane().getStylesheets().add(getClass().getResource("simulator.css").toExternalForm());
-        TextArea information = textArea("""
-                Run resumes the saved local session. Run from scratch resets collect state and cookies, but keeps saved input settings.
-                Stop asks the collector to stop and save its progress. Results update after the worker finishes.
-
-                Settings lets you change collector inputs. Validated inputs are saved encrypted for each collector under ~/.config/tibudget/simulator/.
-                The encryption key is stored in the same directory. A process with access to your OS account can read it.
-                OpenID sign-in is not supported yet.
-
-                Run & Record resumes the session and records only the requests made during that run. A resumed session can start after login.
-                The red status and blinking dot indicate recording. After the run, the recording banner opens the saved scenario folder.
-                Cookies, collect state, downloads and HAR files are not encrypted. HAR files can contain credentials and personal data; review and redact them before sharing.
-
-                Select an account, transaction or recurring payment to inspect its fields and files. Select an HTTP exchange to inspect its request and response.
-                The network inspector keeps the latest %d HTTP exchanges in memory. Logs include collector messages, standard output and errors.
-
-                Local state: %s
-                Cookies: %s
-                Downloads: %s
-                HAR scenarios: %s
-                """.formatted(MAX_REQUESTS, directory.resolve("state.json").toAbsolutePath(), directory.resolve("cookies.bin").toAbsolutePath(),
+        TextArea information = textArea(text.get("about.content", MAX_REQUESTS, directory.resolve("state.json").toAbsolutePath(), directory.resolve("cookies.bin").toAbsolutePath(),
                 directory.resolve("downloads").toAbsolutePath(), directory.resolve("scenarios").toAbsolutePath()));
         information.setWrapText(true);
         information.setPrefSize(720, 520);
         dialog.getDialogPane().setContent(information);
+        localizeButtons(dialog);
         dialog.show();
     }
 
     private void showSettings() {
         if (isRunning()) return;
-        inputForm.show(window, inputValues).ifPresent(values -> {
+        inputDialog.show(window, inputValues).ifPresent(values -> {
             inputValues = new LinkedHashMap<>(values);
-            inputForm.protect(inputValues, redactor);
+            inputs.protect(inputValues, redactor);
             configured = true;
-            setStatus("Configured · ready to run", "ready");
+            setStatus(text.get("status.ready"), "ready");
             try {
                 if (savedSettings == null) throw new IOException("Settings storage is unavailable");
-                savedSettings.save(inputForm.savedValues(inputValues));
+                savedSettings.save(inputs.savedValues(inputValues));
                 appendLog("INFO", "Collector inputs validated and saved encrypted.");
             } catch (Exception failure) {
                 appendLog("WARN", "Inputs could not be saved (" + failure.getClass().getSimpleName() + "). They remain in memory for this session.");
-                showError("Settings not saved", "Your inputs remain available for this session, but encrypted storage could not be written. Check the permissions of ~/.config/tibudget/simulator.");
+                showError(text.get("error.settings.title"), text.get("error.settings.message"));
             }
         });
     }
@@ -550,7 +550,7 @@ public final class SimulatorWindow extends Application {
         progressLabel.setText("0%");
         setBusy(true);
         if (recording) recordingAnimation.playFromStart();
-        setStatus(recording ? "● RECORDING HAR" : fromScratch ? "Running from scratch" : "Running", recording ? "recording" : "running");
+        setStatus(recording ? text.get("status.recording") : fromScratch ? text.get("status.fresh") : text.get("status.collecting"), recording ? "recording" : "running");
         Map<String, Object> values = new LinkedHashMap<>(inputValues);
         worker = new Thread(() -> collect(fromScratch, recording, values), "tibu-collect");
         worker.start();
@@ -558,31 +558,31 @@ public final class SimulatorWindow extends Application {
 
     private void collect(boolean fromScratch, boolean recording, Map<String, Object> values) {
         Path scenario = null;
-        SimulatorState state = null;
+        CollectState state = null;
         boolean complete = false;
         Throwable failure = null;
-        AdvancedCookieJar cookies = null;
+        CookieJarPersistent cookies = null;
         try {
             Files.createDirectories(directory);
             Path stateFile = directory.resolve("state.json");
             Path cookiesFile = directory.resolve("cookies.bin");
-            String identity = inputForm.identity(values);
+            String identity = inputs.identity(values);
             if (fromScratch) {
                 Files.deleteIfExists(stateFile);
                 Files.deleteIfExists(cookiesFile);
                 appendLog("INFO", "Starting fresh: no previous cookies, settings, accounts or recurring payments.");
             }
-            state = SimulatorState.load(stateFile);
-            if (!identity.equals(state.identity)) {
-                state = new SimulatorState();
+            state = CollectState.load(stateFile);
+            if (!identity.equals(state.getIdentity())) {
+                state = new CollectState();
                 Files.deleteIfExists(cookiesFile);
                 appendLog("INFO", "Input identity changed or no previous state exists. Using an empty session.");
             }
-            state.identity = identity;
-            cookies = new AdvancedCookieJar(cookiesFile.toFile());
-            OkHttpClient client = new OkHttpClient.Builder().cookieJar(cookies).addNetworkInterceptor(new NetworkInspector(redactor, networkQueue::add))
+            state.setIdentity(identity);
+            cookies = new CookieJarPersistent(cookiesFile.toFile());
+            OkHttpClient client = new OkHttpClient.Builder().cookieJar(cookies).addNetworkInterceptor(new InterceptorNetworkInspector(redactor, networkQueue::add, text))
                     .connectTimeout(java.time.Duration.ofSeconds(30)).readTimeout(java.time.Duration.ofSeconds(60)).callTimeout(java.time.Duration.ofSeconds(120)).build();
-            OkHttpInternetProvider internet = new OkHttpInternetProvider(client).downloadDir(directory.resolve("downloads").toFile()).rateLimiter(2);
+            InternetProviderOkHttp internet = new InternetProviderOkHttp(client).downloadDir(directory.resolve("downloads").toFile()).rateLimiter(2);
             if (recording) {
                 internet.harDir(directory.resolve("scenarios").toFile());
                 scenario = internet.getHarDir().toPath().toAbsolutePath();
@@ -590,8 +590,8 @@ public final class SimulatorWindow extends Application {
             }
             CollectorPlugin collector = factory.get();
             activeCollector = collector;
-            collector.init(internet, counterpartyProvider(), this::requestOtp, new PDFToolsProviderPDFBox(), new HashMap<>(state.settings), state.accounts, state.recurringPayments);
-            inputForm.apply(collector, values);
+            collector.init(internet, counterpartyProvider(), this::requestOtp, new PDFToolsProviderPDFBox(), new HashMap<>(state.getSettings()), state.getAccounts(), state.getRecurringPayments());
+            inputs.apply(collector, values);
             for (MessageDto message : collector.validate()) {
                 appendLog(message.getType().toString(), localizedMessage(message));
                 if (message.getType() == MessageDto.MessageType.ERROR) throw new IllegalArgumentException("Collector validation failed");
@@ -610,13 +610,13 @@ public final class SimulatorWindow extends Application {
                     if (activeCollector != null) state.update(activeCollector);
                     state.save(directory.resolve("state.json"));
                     if (cookies != null) cookies.save();
-                    appendLog("INFO", "Local state saved. Accounts: " + state.accounts.size() + ", transactions: " + state.transactions.size() + ", recurring payments: " + state.recurringPayments.size());
+                    appendLog("INFO", "Local state saved. Accounts: " + state.getAccounts().size() + ", transactions: " + state.getTransactions().size() + ", recurring payments: " + state.getRecurringPayments().size());
                 } catch (Exception exception) {
                     failure = exception;
                     appendLog("ERROR", "State could not be saved: " + exception.getClass().getSimpleName());
                 }
             }
-            SimulatorState result = state;
+            CollectState result = state;
             boolean finished = complete;
             Throwable error = failure;
             Path recordedScenario = scenario;
@@ -625,12 +625,12 @@ public final class SimulatorWindow extends Application {
         }
     }
 
-    private void finishRun(SimulatorState state, boolean complete, Throwable failure, Path scenario) {
+    private void finishRun(CollectState state, boolean complete, Throwable failure, Path scenario) {
         recordingAnimation.stop();
         recordIcon.setOpacity(1);
         if (scenario != null) {
-            String outcome = failure != null ? "failed" : stopRequested ? "stopped" : complete ? "complete" : "paused";
-            scenarioLink.setText("● HAR recording saved: " + scenario.getFileName() + " · " + outcome + " · open folder");
+            String outcome = text.get(failure != null ? "outcome.failed" : stopRequested ? "outcome.stopped" : complete ? "outcome.complete" : "outcome.paused");
+            scenarioLink.setText(text.get("scenario.saved", scenario.getFileName(), outcome));
             scenarioLink.setTooltip(new Tooltip(scenario.toString()));
             scenarioLink.setOnAction(event -> getHostServices().showDocument(scenario.toUri().toString()));
             scenarioLink.setVisible(true);
@@ -645,25 +645,26 @@ public final class SimulatorWindow extends Application {
         worker = null;
         setBusy(false);
         if (failure != null) {
-            setStatus("Collect failed · inspect logs", "error");
+            setStatus(text.get("status.failed"), "error");
             if (!closing) {
-                Alert error = new Alert(Alert.AlertType.ERROR, "The collect failed (" + failure.getClass().getSimpleName() + "). See Live logs for details.", ButtonType.OK);
+                Alert error = new Alert(Alert.AlertType.ERROR, text.get("error.collect.message", failure.getClass().getSimpleName()), ButtonType.OK);
                 error.initOwner(window);
-                error.setTitle("Collect failed");
-                error.setHeaderText("The collect could not finish.");
+                error.setTitle(text.get("error.collect.title"));
+                error.setHeaderText(text.get("error.collect.header"));
+                localizeButtons(error);
                 error.show();
             }
         }
-        else if (stopRequested) setStatus("Stopped · progress saved", "warning");
-        else if (complete) setStatus("Collect complete", "ready");
-        else setStatus("Paused · run again to resume", "warning");
+        else if (stopRequested) setStatus(text.get("status.stopped"), "warning");
+        else if (complete) setStatus(text.get("status.complete"), "ready");
+        else setStatus(text.get("status.paused"), "warning");
         if (closing) Platform.exit();
     }
 
     private void requestStop() {
         stopRequested = true;
         stopButton.setDisable(true);
-        setStatus("Stopping · waiting for collector", "warning");
+        setStatus(text.get("status.stopping"), "warning");
         if (activePrompt != null) activePrompt.close();
         CollectorPlugin collector = activeCollector;
         if (collector != null) {
@@ -676,18 +677,18 @@ public final class SimulatorWindow extends Application {
         appendLog("INFO", "Stop requested. The worker is not interrupted; waiting for collect() to return.");
     }
 
-    private void showResults(SimulatorState state) {
+    private void showResults(CollectState state) {
         Map<String, TreeItem<FinancialRow>> parents = new LinkedHashMap<>();
         accountRoot.getChildren().clear();
-        for (AccountDto account : state.accounts) {
+        for (AccountDto account : state.getAccounts()) {
             TreeItem<FinancialRow> item = new TreeItem<>(new FinancialRow(account));
             item.setExpanded(true);
             parents.put(account.getUuid(), item);
             accountRoot.getChildren().add(item);
         }
-        TreeItem<FinancialRow> missing = new TreeItem<>(new FinancialRow("Transactions without a returned account"));
+        TreeItem<FinancialRow> missing = new TreeItem<>(new FinancialRow(text.get("accounts.missing")));
         missing.setExpanded(true);
-        for (TransactionDto transaction : state.transactions) {
+        for (TransactionDto transaction : state.getTransactions()) {
             TreeItem<FinancialRow> parent = parents.getOrDefault(transaction.getAccountUuid(), missing);
             parent.getChildren().add(new TreeItem<>(new FinancialRow(transaction)));
         }
@@ -701,13 +702,13 @@ public final class SimulatorWindow extends Application {
         }
         recurringRoot.getChildren().clear();
         Map<String, TreeItem<FinancialRow>> plans = new LinkedHashMap<>();
-        for (RecurringPaymentDto plan : state.recurringPayments) {
+        for (RecurringPaymentDto plan : state.getRecurringPayments()) {
             TreeItem<FinancialRow> item = new TreeItem<>(new FinancialRow(plan));
             item.setExpanded(expandedPlans.getOrDefault(plan.getUuid(), false));
             plans.put(plan.getUuid(), item);
             recurringRoot.getChildren().add(item);
         }
-        List<TransactionDto> ordered = new ArrayList<>(state.transactions);
+        List<TransactionDto> ordered = new ArrayList<>(state.getTransactions());
         ordered.sort(Comparator.comparing(TransactionDto::getDateTransaction, Comparator.nullsLast(Date::compareTo))
                 .thenComparing(TransactionDto::getId, Comparator.nullsLast(String::compareTo)));
         int unmatched = 0;
@@ -721,13 +722,13 @@ public final class SimulatorWindow extends Application {
             }
         }
         if (unmatched > 0) appendLog("WARN", unmatched + " transactions reference an unknown recurring payment or a different account UUID.");
-        accountCount.setText(Integer.toString(state.accounts.size()));
-        transactionCount.setText(Integer.toString(state.transactions.size()));
-        recurringCount.setText(Integer.toString(state.recurringPayments.size()));
+        accountCount.setText(Integer.toString(state.getAccounts().size()));
+        transactionCount.setText(Integer.toString(state.getTransactions().size()));
+        recurringCount.setText(Integer.toString(state.getRecurringPayments().size()));
     }
 
     private void showObject(Object value) {
-        objectDetails.setText(redactor.body(SimulatorState.JSON.toJson(value)));
+        objectDetails.setText(redactor.body(CollectState.formatObject(value)));
         attachments.getItems().clear();
         if (value instanceof TransactionDto transaction) {
             attachments.getItems().addAll(transaction.getFiles());
@@ -743,13 +744,13 @@ public final class SimulatorWindow extends Application {
             incoming.append(redactor.text(line));
         }
         if (!incoming.isEmpty()) {
-            if (logs.getText().startsWith("Collector logs will")) logs.clear();
+            if (logs.getText().equals(text.get("logs.placeholder"))) logs.clear();
             logs.appendText(incoming.toString());
             if (logs.getLength() > MAX_LOG_CHARACTERS) logs.deleteText(0, logs.getLength() - MAX_LOG_CHARACTERS);
             if (followLogs.isSelected()) logs.positionCaret(logs.getLength());
         }
         for (int count = 0; count < 250; count++) {
-            NetworkInspector.Exchange exchange = networkQueue.poll();
+            InterceptorNetworkInspector.Exchange exchange = networkQueue.poll();
             if (exchange == null) break;
             int existing = -1;
             for (int index = 0; index < exchanges.size(); index++) if (exchanges.get(index).id() == exchange.id()) existing = index;
@@ -787,13 +788,13 @@ public final class SimulatorWindow extends Application {
     private String requestOtp(OTPProvider.Channel channel, String keyword, String pattern, String prompt) {
         return askOnFxThread(() -> {
             TextInputDialog dialog = new TextInputDialog();
-            dialog.setTitle("Authentication code · " + channel);
+            dialog.setTitle(text.get("otp.title", channel));
             dialog.setHeaderText(keyword + " · " + channel);
-            dialog.setContentText(message(prompt, prompt == null ? "Enter the authentication code" : prompt));
+            dialog.setContentText(message(prompt, prompt == null ? text.get("otp.prompt") : prompt));
             dialog.initOwner(window);
             dialog.initModality(Modality.NONE);
             if (pattern != null && !pattern.isBlank()) {
-                dialog.getEditor().setPromptText("Expected format: " + pattern);
+                dialog.getEditor().setPromptText(text.get("otp.format", pattern));
                 dialog.getDialogPane().lookupButton(ButtonType.OK).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
                     if (!dialog.getEditor().getText().matches(pattern)) {
                         dialog.getEditor().setStyle("-fx-border-color: #cc4455;");
@@ -801,6 +802,7 @@ public final class SimulatorWindow extends Application {
                     }
                 });
             }
+            localizeButtons(dialog);
             activePrompt = dialog;
             String code = stopRequested ? null : dialog.showAndWait().orElse(null);
             activePrompt = null;
@@ -823,8 +825,8 @@ public final class SimulatorWindow extends Application {
             TextInputDialog dialog = new TextInputDialog();
             dialog.initOwner(window);
             dialog.initModality(Modality.NONE);
-            dialog.setTitle("Counterparty lookup");
-            dialog.setHeaderText("Enter the official Tibu counterparty UUID");
+            dialog.setTitle(text.get("counterparty.title"));
+            dialog.setHeaderText(text.get("counterparty.prompt"));
             dialog.setContentText(lookup);
             dialog.getDialogPane().lookupButton(ButtonType.OK).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
                 try {
@@ -835,6 +837,7 @@ public final class SimulatorWindow extends Application {
                     event.consume();
                 }
             });
+            localizeButtons(dialog);
             activePrompt = dialog;
             String answer = stopRequested ? null : dialog.showAndWait().map(String::trim).orElse(null);
             activePrompt = null;
@@ -975,7 +978,15 @@ public final class SimulatorWindow extends Application {
         Alert alert = new Alert(Alert.AlertType.ERROR, message, ButtonType.CLOSE);
         alert.initOwner(window);
         alert.setTitle(title);
+        localizeButtons(alert);
         alert.showAndWait();
+    }
+
+    private void localizeButtons(Dialog<?> dialog) {
+        for (ButtonType type : dialog.getDialogPane().getButtonTypes()) {
+            String key = type == ButtonType.CANCEL ? "button.cancel" : type == ButtonType.CLOSE ? "button.close" : type == ButtonType.OK ? "button.ok" : null;
+            if (key != null && dialog.getDialogPane().lookupButton(type) instanceof Button button) button.setText(text.get(key));
+        }
     }
 
     private static TextArea textArea(String text) {
@@ -1050,14 +1061,14 @@ public final class SimulatorWindow extends Application {
                     : value instanceof RecurringPaymentDto plan ? SimulatorWindow.date(plan.getDateStart()) : "";
         }
         String state() {
-            return value instanceof AccountDto account ? account.isSyncEnabled() ? "Sync on" : "Sync off"
+            return value instanceof AccountDto account ? account.isSyncEnabled() ? SimulatorMessages.system().get("account.syncOn") : SimulatorMessages.system().get("account.syncOff")
                     : value instanceof TransactionDto transaction ? Objects.toString(transaction.getState(), "")
                     : value instanceof RecurringPaymentDto plan ? Objects.toString(plan.getState(), "") : "";
         }
         String amount() {
-            if (value instanceof AccountDto account) return String.format(Locale.ROOT, "%,.2f %s", account.getCurrentBalance(), account.getCurrencyCode());
-            if (value instanceof TransactionDto transaction) return String.format(Locale.ROOT, "%,.2f %s", transaction.getAmount(), transaction.getCurrencyCode());
-            if (value instanceof RecurringPaymentDto plan) return plan.getExpectedAmount() == null ? "Variable" : String.format(Locale.ROOT, "%,.2f", plan.getExpectedAmount());
+            if (value instanceof AccountDto account) return String.format(Locale.getDefault(Locale.Category.FORMAT), "%,.2f %s", account.getCurrentBalance(), account.getCurrencyCode());
+            if (value instanceof TransactionDto transaction) return String.format(Locale.getDefault(Locale.Category.FORMAT), "%,.2f %s", transaction.getAmount(), transaction.getCurrencyCode());
+            if (value instanceof RecurringPaymentDto plan) return plan.getExpectedAmount() == null ? SimulatorMessages.system().get("amount.variable") : String.format(Locale.getDefault(Locale.Category.FORMAT), "%,.2f", plan.getExpectedAmount());
             return "";
         }
         String accountUuid() {

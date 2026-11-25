@@ -11,7 +11,7 @@ It does not reproduce the application's sandbox or domain restrictions.
 ## Requirements and installation
 
 Use **Java 21** and **Maven 3.9 or later**. The build uses the public
-`com.github.tibudget:tibudget-api:0.65` API with `provided` scope. Your collector
+`com.github.tibudget:tibudget-api:0.66` API with `provided` scope. Your collector
 must declare its own compatible API dependency; do not add two copies of the API
 under different Maven group IDs.
 
@@ -42,9 +42,32 @@ For JitPack, add this repository and dependency to your collector's `pom.xml`:
 ```
 
 Replace `GIT_TAG_OR_COMMIT` with a tag or commit containing these changes.
-`0.8-SNAPSHOT` is the current source version, not a promise that a JitPack release
+`0.14-SNAPSHOT` is the current source version, not a promise that a JitPack release
 already exists. To try a local build first, run `mvn install` here and use
-`com.tibudget:tibudget-collector-test-utils:0.8-SNAPSHOT` in your collector.
+`com.tibudget:tibudget-collector-test-utils:0.14-SNAPSHOT` in your collector.
+
+## Packages and migration
+
+Implementation names start with the interface name, followed by the implementation detail:
+`InternetProviderOkHttp`, `CookieJarPersistent`, `OTPProviderConsole` and `PDFToolsProviderPDFBox`.
+
+| Package | Purpose |
+| --- | --- |
+| `com.tibudget.test` | Public test providers, result checks and JSON settings storage |
+| `com.tibudget.test.runner` | Collect execution, inputs, saved state and resume checks |
+| `com.tibudget.test.scenario` | HAR scenario reading, audit and copies |
+| `com.tibudget.test.diagnostics` | Masking secrets in diagnostic text |
+| `com.tibudget.test.cli` | Command-line arguments and JSON responses |
+| `com.tibudget.test.simulator` | JavaFX desktop window and HTTP previews |
+
+When updating from an earlier version, replace `OkHttpInternetProvider` with
+`InternetProviderOkHttp`, `AdvancedCookieJar` with `CookieJarPersistent`, and
+`StringMapSerializer` with `JsonSettingsStore`. The CLI main class is now
+`com.tibudget.test.cli.CollectorCli`. Update imports, launch commands and the Maven
+dependency together. The desktop main class remains `com.tibudget.test.simulator.TibuSimulator`.
+
+HAR recordings, state JSON, encrypted inputs and serialized cookies keep their existing formats.
+`SerializableCookie` keeps its class name and package so saved cookie files still load.
 
 ## Record and replay
 
@@ -52,9 +75,9 @@ Configure one provider per scenario, before the first request. Requests in a
 scenario must run in sequence. A custom `OkHttpClient` is optional.
 
 ```java
-import com.tibudget.test.OkHttpInternetProvider;
+import com.tibudget.test.InternetProviderOkHttp;
 
-var recording = new OkHttpInternetProvider()
+var recording = new InternetProviderOkHttp()
         .htmlDir("target/http-html")
         .harDir("target/http-har")
         .downloadDir("target/downloads")
@@ -65,7 +88,7 @@ var recording = new OkHttpInternetProvider()
 // The getter returns the actual dated session directory.
 var scenarioDirectory = recording.getHarDir();
 
-var replay = new OkHttpInternetProvider().replayDir(scenarioDirectory);
+var replay = new InternetProviderOkHttp().replayDir(scenarioDirectory);
 // Initialize a fresh collector with replay, then run collect().
 replay.assertReplayComplete();
 ```
@@ -80,7 +103,7 @@ initial settings, result checks and replay limits.
 | `htmlDir(File or String)` | Save readable response bodies for debugging. |
 | `harDir(File or String)` | Save one HAR 1.2 file per provider call, including downloads. |
 | `downloadDir(File or String)` | Set the download output directory; default: `target/downloads`. |
-| `cookiesFile(File or String)` | Install a persistent `AdvancedCookieJar`; create its parent directory. |
+| `cookiesFile(File or String)` | Install a persistent `CookieJarPersistent`; create its parent directory. |
 | `replayDir(File or String)` | Read an existing session directory and skip all network calls. |
 | `stopAfterRequest(int, Runnable)` | During replay, call `collector::stop` after the selected successful response (numbered from one). |
 | `rateLimiter(double or RateLimiter)` | Set requests per second, or share a limiter across providers; default: 2. |
@@ -148,8 +171,8 @@ to be repeatable; see [the scenario guide](docs/scenarios.md#make-the-test-repea
 
 | Class | Purpose |
 | --- | --- |
-| `AdvancedCookieJar` | In-memory cookies with optional local file persistence. `clear()` also saves the empty jar. |
-| `StringMapSerializer` | Save/load collector settings as UTF-8 JSON. Missing, unreadable or malformed files load as an empty map. |
+| `CookieJarPersistent` | In-memory cookies with optional local file persistence. `clear()` also saves the empty jar. |
+| `JsonSettingsStore` | Save/load collector settings as UTF-8 JSON. Missing, unreadable or malformed files load as an empty map. |
 | `OTPProviderConsole` | Read an OTP interactively during manual development. Use a fixed provider in automated tests. |
 | `PDFToolsProviderPDFBox` | Extract text from PDFs with PDFBox; does not provide OCR for scanned images. |
 
@@ -186,8 +209,17 @@ For a recording interrupted after request 45, configure `replay.stopAfterRequest
 ## Desktop simulator
 
 Run `mvn test-compile exec:exec@simulate` from a collector with the simulator launch
-configured. **Run** resumes the local session; **Run from scratch** resets cookies
-and collect state. **Run & Record** resumes the session and records HAR files in
+configured. The interface follows the system display language: French for French locales,
+English otherwise. Collector messages use the collector’s own translations; technical logs keep
+their original text. The collector logo fits a 72 × 72 area without padding or a border,
+including upscaling smaller images while keeping their proportions.
+
+The simulator uses the Tibu background and triangle application icon. The About dialog shows
+the Tibu icon. These assets are packaged with the simulator; PNG copies of the background and
+the SVG icon allow JavaFX to load them directly. The original icon SVG is kept alongside its PNG copy.
+
+**Collect** resumes the local session; **Collect from scratch** resets cookies
+and collect state. **Collect & Record** resumes the session and records HAR files in
 `target/com/tibudget/test/<collector-class>/scenarios/<dated-scenario>/`.
 The red status and blinking indicator show when recording is active. After completion, a pause, a stop or an
 error, a highlighted banner below the controls shows the scenario name and opens its folder.
@@ -195,7 +227,7 @@ Recording only includes requests made during that run; a resumed session can
 start after login. HAR files can contain credentials and personal data and are
 not encrypted or redacted. Keep them local or redact them before sharing.
 
-The **À propos** button explains the controls, local storage paths, recording,
+The **About** button explains the controls, local storage paths, recording,
 input encryption and inspector limits. It stays available during a collect.
 
 Validated input settings, including login and password, are saved automatically
@@ -211,7 +243,7 @@ The key is outside the repository and survives `mvn clean`. It protects against
 accidentally sharing project files, but a process with access to your OS account
 can also read the key. This does not encrypt existing cookies, collect state or
 HAR files. Delete the collector's `.enc` file to forget its saved inputs; deleting
-`settings.key` makes every saved input file unreadable. Run from scratch keeps
+`settings.key` makes every saved input file unreadable. Collect from scratch keeps
 saved input settings.
 
 ## Automated checks
@@ -219,7 +251,7 @@ saved input settings.
 Use the [headless tools](docs/agent-tools.md) to run or record a collect, replay HAR
 scenarios offline, request a graceful stop, validate DTOs, compare results, test
 every stop/resume boundary and prepare scenario copies for review. Run
-`com.tibudget.test.simulator.CollectorCli help` with your collector test classpath,
+`com.tibudget.test.cli.CollectorCli help` with your collector test classpath,
 or pass `--headless` and a command to `TibuSimulator`. The desktop launch is unchanged.
 
 ### Preview an HTTP HTML response

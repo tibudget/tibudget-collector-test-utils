@@ -9,7 +9,7 @@ collector code; JSON normalization is only a test convenience.
 
 1. Create a collector instance with known initial settings, previous accounts
    and previous recurring payments. Keep these inputs separate from outputs.
-2. Create an `OkHttpInternetProvider` with `harDir` enabled. Add `htmlDir` if you
+2. Create an `InternetProviderOkHttp` with `harDir` enabled. Add `htmlDir` if you
    want readable pages while developing. Configure cookies only when needed.
 3. Pass the provider and your other test providers to `CollectorPlugin.init`.
 4. Run `collect()`. Handle validation and authentication as your collector requires.
@@ -22,12 +22,12 @@ collector-specific fixtures:
 
 ```java
 import com.tibudget.test.CollectorResultJson;
-import com.tibudget.test.OkHttpInternetProvider;
+import com.tibudget.test.InternetProviderOkHttp;
 import com.tibudget.test.OTPProviderConsole;
 import com.tibudget.test.PDFToolsProviderPDFBox;
 import java.io.File;
 
-var internet = new OkHttpInternetProvider()
+var internet = new InternetProviderOkHttp()
         .harDir("target/scenarios")
         .htmlDir("target/html")
         .cookiesFile("target/local/cookies.bin");
@@ -69,7 +69,7 @@ and the collector instance are supplied by your test:
 
 ```java
 var scenario = new java.io.File("src/test/resources/scenarios/first-collect");
-var internet = new com.tibudget.test.OkHttpInternetProvider()
+var internet = new com.tibudget.test.InternetProviderOkHttp()
         .replayDir(scenario)
         .downloadDir(temporaryDirectory.toFile()); // A JUnit @TempDir Path.
 

@@ -1,5 +1,6 @@
 package com.tibudget.test.simulator;
 
+import com.tibudget.test.cli.CollectorCli;
 import javafx.application.Application;
 
 /**

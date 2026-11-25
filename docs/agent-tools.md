@@ -11,7 +11,7 @@ After `mvn install` in test-utils, prepare the classpath in your collector proje
 
 ```sh
 mvn test-compile dependency:build-classpath -Dmdep.includeScope=test -Dmdep.outputFile=target/agent-classpath.txt
-java -cp "target/test-classes:target/classes:$(cat target/agent-classpath.txt)" com.tibudget.test.simulator.CollectorCli help
+java -cp "target/test-classes:target/classes:$(cat target/agent-classpath.txt)" com.tibudget.test.cli.CollectorCli help
 ```
 
 Use the same `java -cp ...` prefix for the commands below. Alternatively, use
