@@ -3,7 +3,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.tibudget</groupId>
     <artifactId>tibudget-collector-test-utils</artifactId>
-    <version>0.14-SNAPSHOT</version>
+    <version>0.14</version>
     <packaging>jar</packaging>
 
     <name>Tibu Collector Test Utils</name>
@@ -22,7 +22,7 @@
         <connection>scm:git:https://github.com/tibudget/tibudget-collector-test-utils.git</connection>
         <developerConnection>scm:git:https://github.com/tibudget/tibudget-collector-test-utils.git</developerConnection>
         <url>https://github.com/tibudget/tibudget-collector-test-utils</url>
-        <tag>HEAD</tag>
+        <tag>0.14</tag>
     </scm>
 
     <properties>
@@ -138,23 +138,22 @@
                         <goals><goal>run</goal></goals>
                         <configuration>
                             <target>
-                                <property name="sdk.cache" value="${project.build.directory}/collector-sdk/${tibu.collector.sdk.version}"/>
-                                <property name="sdk.resources" value="${project.build.directory}/generated-resources/collector-sdk"/>
-                                <mkdir dir="${sdk.cache}"/>
-                                <get src="https://registry.npmjs.org/@tibudget/collector-sdk/-/collector-sdk-${tibu.collector.sdk.version}.tgz"
-                                     dest="${sdk.cache}/collector-sdk.tgz" skipexisting="true" maxtime="120"/>
+                                <property name="sdk.cache" value="${project.build.directory}/collector-sdk/${tibu.collector.sdk.version}" />
+                                <property name="sdk.resources" value="${project.build.directory}/generated-resources/collector-sdk" />
+                                <mkdir dir="${sdk.cache}" />
+                                <get src="https://registry.npmjs.org/@tibudget/collector-sdk/-/collector-sdk-${tibu.collector.sdk.version}.tgz" dest="${sdk.cache}/collector-sdk.tgz" skipexisting="true" maxtime="120" />
                                 <untar src="${sdk.cache}/collector-sdk.tgz" dest="${sdk.cache}" compression="gzip">
                                     <patternset>
-                                        <include name="package/dist/tibu-collector-sdk.js"/>
-                                        <include name="package/LICENSE"/>
-                                        <include name="package/THIRD_PARTY_NOTICES.md"/>
-                                        <include name="package/package.json"/>
+                                        <include name="package/dist/tibu-collector-sdk.js" />
+                                        <include name="package/LICENSE" />
+                                        <include name="package/THIRD_PARTY_NOTICES.md" />
+                                        <include name="package/package.json" />
                                     </patternset>
                                 </untar>
-                                <copy file="${sdk.cache}/package/dist/tibu-collector-sdk.js" tofile="${sdk.resources}/javascript/tibu-collector-sdk.js" overwrite="true"/>
-                                <copy file="${sdk.cache}/package/LICENSE" tofile="${sdk.resources}/META-INF/tibu-collector-sdk/LICENSE" overwrite="true"/>
-                                <copy file="${sdk.cache}/package/THIRD_PARTY_NOTICES.md" tofile="${sdk.resources}/META-INF/tibu-collector-sdk/THIRD_PARTY_NOTICES.md" overwrite="true"/>
-                                <copy file="${sdk.cache}/package/package.json" tofile="${sdk.resources}/META-INF/tibu-collector-sdk/package.json" overwrite="true"/>
+                                <copy file="${sdk.cache}/package/dist/tibu-collector-sdk.js" tofile="${sdk.resources}/javascript/tibu-collector-sdk.js" overwrite="true" />
+                                <copy file="${sdk.cache}/package/LICENSE" tofile="${sdk.resources}/META-INF/tibu-collector-sdk/LICENSE" overwrite="true" />
+                                <copy file="${sdk.cache}/package/THIRD_PARTY_NOTICES.md" tofile="${sdk.resources}/META-INF/tibu-collector-sdk/THIRD_PARTY_NOTICES.md" overwrite="true" />
+                                <copy file="${sdk.cache}/package/package.json" tofile="${sdk.resources}/META-INF/tibu-collector-sdk/package.json" overwrite="true" />
                             </target>
                         </configuration>
                     </execution>
