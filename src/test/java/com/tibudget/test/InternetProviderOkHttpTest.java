@@ -11,6 +11,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.logging.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -64,6 +67,48 @@ class InternetProviderOkHttpTest {
         assertEquals("HTTP 403", error.getMessage());
         try (var files = Files.list(temp)) {
             assertEquals(0, files.count());
+        }
+    }
+
+    @Test
+    void logsDownloadResponseAndOriginalJavaFailureWithoutRequestSecrets() throws IOException {
+        List<LogRecord> records = new ArrayList<>();
+        Logger logger = Logger.getLogger(InternetProviderOkHttp.class.getName());
+        Handler handler = new Handler() {
+            @Override public void publish(LogRecord record) { records.add(record); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        IOException networkFailure = new IOException("Connection reset", new IOException("Socket closed"));
+        AtomicInteger calls = new AtomicInteger();
+        OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+            int call = calls.incrementAndGet();
+            if (call == 3) throw networkFailure;
+            return new okhttp3.Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(call == 1 ? 403 : 200).message(call == 1 ? "Forbidden" : "OK")
+                    .body(ResponseBody.create("denied", MediaType.parse("text/html"))).build();
+        }).build();
+        InternetProviderOkHttp provider = new InternetProviderOkHttp(client).downloadDir(temp.toFile()).rateLimiter(1000);
+        logger.addHandler(handler);
+        try {
+            String url = "https://example.test/private-document?token=secret-token";
+            Map<String, String> headers = Map.of("Authorization", "secret-header");
+            IOException httpFailure = assertThrows(IOException.class, () -> provider.downloadFile(url, headers, null));
+            assertTrue(records.stream().anyMatch(record -> record.getMessage().contains("HTTP 403")));
+            assertTrue(records.stream().anyMatch(record -> record.getThrown() == httpFailure));
+
+            provider.downloadFile(url, headers, "application/pdf", "secret-body", "text/plain");
+            assertTrue(records.stream().anyMatch(record -> record.getMessage().contains("HTTP 200, content type text/html")));
+            assertTrue(records.stream().anyMatch(record -> record.getMessage().contains("saved 6 bytes")));
+
+            assertSame(networkFailure, assertThrows(IOException.class, () -> provider.downloadFile(url, headers, null)));
+            assertTrue(records.stream().anyMatch(record -> record.getThrown() == networkFailure));
+            for (LogRecord record : records) {
+                assertFalse(record.getMessage().contains("secret"));
+                assertFalse(record.getMessage().contains("private-document"));
+            }
+        } finally {
+            logger.removeHandler(handler);
         }
     }
 

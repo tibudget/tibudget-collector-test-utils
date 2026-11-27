@@ -6,6 +6,30 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DiagnosticRedactorTest {
     @Test
+    void keepsNumericValuesVisibleOutsideSensitiveFields() {
+        DiagnosticRedactor redactor = new DiagnosticRedactor();
+        redactor.remember("1");
+        redactor.remember("123456");
+        redactor.remember("١٢٣");
+        String result = redactor.body("{\"otp\":\"123456\",\"recurrenceInterval\":1,\"reference\":\"123456\"}");
+        com.google.gson.JsonObject object = com.google.gson.JsonParser.parseString(result).getAsJsonObject();
+        assertEquals("[hidden]", object.get("otp").getAsString());
+        assertEquals(1, object.get("recurrenceInterval").getAsInt());
+        assertEquals("123456", object.get("reference").getAsString());
+        assertEquals("1 123456 ١٢٣", redactor.text("1 123456 ١٢٣"));
+    }
+
+    @Test
+    void stillMasksNumericSecretsInSensitiveHeadersAndTextFields() {
+        DiagnosticRedactor redactor = new DiagnosticRedactor();
+        assertEquals("[hidden]", redactor.header("Authorization", "123456"));
+        assertEquals("{\"password\":\"[hidden]\"}", redactor.text("{\"password\":\"123456\"}"));
+        assertEquals("otp=[hidden]", redactor.text("otp=123456"));
+        redactor.remember("secret123456");
+        assertEquals("[hidden] 123456", redactor.text("secret123456 123456"));
+    }
+
+    @Test
     void handlesLargeEscapedStringsWithoutUsingTheJavaCallStack() {
         String large = "word\\\"quoted\\\\path".repeat(100_000);
         String script = "<script>window.context={\"content\":\"" + large + "\",\"authToken\":\"synthetic-private-token\"};</script>";

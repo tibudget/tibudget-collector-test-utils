@@ -7,12 +7,12 @@
     -fx-focus-color: #37a9a1;
     -fx-faint-focus-color: #37a9a122;
 }
-.workspace { -fx-padding: 0 16 0 16; -fx-background-image: url("background.png"); -fx-background-size: cover; -fx-background-position: center; -fx-background-repeat: no-repeat; }
+.workspace { -fx-padding: 0 16 12 16; -fx-background-image: url("background.png"); -fx-background-size: cover; -fx-background-position: center; -fx-background-repeat: no-repeat; }
 .heading { -fx-padding: 10 8 8 8; }
 .collector-title { -fx-font-size: 21px; -fx-font-weight: bold; -fx-text-fill: #123a4b; }
 .description { -fx-font-size: 12px; -fx-text-fill: #546c7c; }
 .implementation { -fx-font-family: "JetBrains Mono", "Consolas", monospace; -fx-font-size: 10px; -fx-text-fill: #82929d; }
-.logo { -fx-background-color: transparent; -fx-min-width: 72; -fx-min-height: 72; -fx-pref-width: 72; -fx-pref-height: 72; -fx-max-width: 72; -fx-max-height: 72; -fx-padding: 0; -fx-border-width: 0; }
+.logo { -fx-background-color: transparent; -fx-min-width: 74; -fx-min-height: 74; -fx-pref-width: 74; -fx-pref-height: 74; -fx-max-width: 74; -fx-max-height: 74; -fx-padding: 0; -fx-border-width: 1; -fx-border-color: #b8b8b8; }
 .button { -fx-background-color: #ffffff; -fx-text-fill: #294654; -fx-background-radius: 7; -fx-border-radius: 7; -fx-border-color: #d6e1e7; -fx-padding: 9 15; -fx-font-weight: bold; -fx-cursor: hand; }
 .button:hover { -fx-background-color: #eaf3f4; -fx-border-color: #90b9bb; }
 .button:disabled { -fx-opacity: .43; }

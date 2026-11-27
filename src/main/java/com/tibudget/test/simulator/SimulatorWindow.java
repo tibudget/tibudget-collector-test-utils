@@ -5,6 +5,8 @@ import com.tibudget.test.runner.CollectorInputs;
 import com.tibudget.test.runner.EncryptedInputStore;
 import com.tibudget.test.runner.CollectState;
 import com.tibudget.api.CollectorPlugin;
+import com.tibudget.test.javascript.JavaScriptCollector;
+import com.tibudget.test.javascript.JavaScriptCollectorPackage;
 import com.tibudget.api.CounterpartyProvider;
 import com.tibudget.api.OTPProvider;
 import com.tibudget.api.exceptions.MessagesException;
@@ -123,24 +125,34 @@ public final class SimulatorWindow extends Application {
             startupLog("INFO", "Starting simulator: Java " + System.getProperty("java.version") + ", JavaFX " + System.getProperty("javafx.runtime.version"));
             startupLog("INFO", "Simulator classes loaded from " + getClass().getProtectionDomain().getCodeSource().getLocation());
             startupLog("INFO", "Discovering CollectorPlugin providers.");
-            List<ServiceLoader.Provider<CollectorPlugin>> providers = ServiceLoader.load(CollectorPlugin.class).stream().toList();
-            startupLog("INFO", "CollectorPlugin providers found: " + providers.size());
-            if (providers.size() != 1) throw new IllegalStateException("Expected exactly one CollectorPlugin in META-INF/services; found " + providers.size());
-            startupLog("INFO", "Creating collector " + providers.getFirst().type().getName());
-            factory = providers.getFirst()::get;
+            List<String> arguments = getParameters().getRaw();
+            if (!arguments.isEmpty()) {
+                if (arguments.size() != 2 || !arguments.getFirst().equals("--plugin-dir")) {
+                    throw new IllegalArgumentException("Usage: TibuSimulator [--plugin-dir directory]");
+                }
+                JavaScriptCollectorPackage plugin = new JavaScriptCollectorPackage(Path.of(arguments.get(1)));
+                factory = plugin::createCollector;
+            } else {
+                List<ServiceLoader.Provider<CollectorPlugin>> providers = ServiceLoader.load(CollectorPlugin.class).stream().toList();
+                startupLog("INFO", "CollectorPlugin providers found: " + providers.size());
+                if (providers.size() != 1) throw new IllegalStateException("Expected exactly one CollectorPlugin in META-INF/services; found " + providers.size());
+                factory = providers.getFirst()::get;
+            }
             CollectorPlugin collector = factory.get();
             try {
-                messages = ResourceBundle.getBundle("messages", Locale.getDefault(Locale.Category.DISPLAY), collector.getClass().getClassLoader());
+                messages = collector instanceof JavaScriptCollector javascript ? javascript.plugin().messages(Locale.getDefault(Locale.Category.DISPLAY))
+                        : ResourceBundle.getBundle("messages", Locale.getDefault(Locale.Category.DISPLAY), collector.getClass().getClassLoader());
             } catch (MissingResourceException ignored) {
                 startupLog("WARN", "No collector messages bundle for locale " + Locale.getDefault());
                 // A collector without translations can still be inspected using its class name and input names.
             }
-            directory = Path.of("target", "com/tibudget/test", collector.getClass().getName());
+            String collectorIdentity = collector instanceof JavaScriptCollector javascript ? javascript.plugin().identity() : collector.getClass().getName();
+            directory = Path.of("target", "com/tibudget/test", collectorIdentity);
             startupLog("INFO", "Reading collector inputs.");
             inputs = new CollectorInputs(factory, messages);
             inputDialog = new CollectorInputsDialog(inputs, messages, text);
             try {
-                savedSettings = new EncryptedInputStore(Path.of(System.getProperty("user.home"), ".config", "tibudget", "simulator"), collector.getClass().getName());
+                savedSettings = new EncryptedInputStore(Path.of(System.getProperty("user.home"), ".config", "tibudget", "simulator"), collectorIdentity);
                 var saved = savedSettings.load();
                 if (!saved.isEmpty()) {
                     inputValues = inputs.restore(saved, redactor);
@@ -262,7 +274,8 @@ public final class SimulatorWindow extends Application {
         HBox.setHgrow(identity, Priority.ALWAYS);
         StackPane logo = new StackPane(new Label("T"));
         logo.getStyleClass().add("logo");
-        try (InputStream stream = collector.getClass().getClassLoader().getResourceAsStream("logo.png")) {
+        try (InputStream stream = collector instanceof JavaScriptCollector javascript ? Files.newInputStream(javascript.plugin().resource("logo.png"))
+                : collector.getClass().getClassLoader().getResourceAsStream("logo.png")) {
             if (stream != null) {
                 ImageView image = new ImageView(new Image(stream));
                 image.setFitWidth(72);
@@ -614,6 +627,14 @@ public final class SimulatorWindow extends Application {
                 } catch (Exception exception) {
                     failure = exception;
                     appendLog("ERROR", "State could not be saved: " + exception.getClass().getSimpleName());
+                }
+            }
+            if (activeCollector instanceof JavaScriptCollector javascript) {
+                try {
+                    javascript.close();
+                } catch (RuntimeException exception) {
+                    failure = exception;
+                    appendLog("ERROR", "JavaScript runtime could not be closed: " + exception.getClass().getSimpleName());
                 }
             }
             CollectState result = state;

@@ -21,7 +21,10 @@ public final class DiagnosticRedactor {
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
 
     public void remember(String value) {
-        if (value != null && !value.isBlank()) secrets.add(value);
+        if (value == null || value.isBlank()) return;
+        // Numeric values can also be ordinary amounts, counts or recurrence intervals.
+        if (value.codePoints().allMatch(Character::isDigit)) return;
+        secrets.add(value);
     }
 
     public boolean sensitive(String name) {

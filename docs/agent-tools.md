@@ -18,8 +18,11 @@ Use the same `java -cp ...` prefix for the commands below. Alternatively, use
 `com.tibudget.test.simulator.TibuSimulator --headless <command> ...` with that
 classpath. The classpath separator is `;` on Windows.
 
-Exactly one `CollectorPlugin` service must be present. `--collector` selects a
-public implementation with a public no-argument constructor when needed.
+For Java, exactly one `CollectorPlugin` service must be present. `--collector`
+selects a public implementation with a public no-argument constructor when needed.
+For JavaScript, use `--plugin-dir /path/to/plugin` instead. No service is required.
+This option is available on `describe`, `run`, `replay` and `resume-check`; it cannot
+be combined with `--collector`. See [JavaScript plugins](javascript-plugins.md).
 `describe` lists annotated input names, types, required flags and enum choices,
 without displaying default values. OpenID authentication is not supported.
 
@@ -49,7 +52,7 @@ files: cookie persistence uses Java serialization.
 
 Choose at most one source:
 
-- `--inputs /private/inputs.json`: a JSON object keyed by `@Input` field name.
+- `--inputs /private/inputs.json`: a JSON object keyed by Java `@Input` or JavaScript manifest input name.
 - `--inputs-env VARIABLE_NAME`: the same JSON object in an environment variable.
 - `--saved-inputs`: load the desktop simulator's encrypted settings for this class.
 

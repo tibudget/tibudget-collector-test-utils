@@ -48,15 +48,29 @@ final class CollectorInputsDialog {
                 CheckBox check = new CheckBox(interfaceText.get("inputs.enabled"));
                 check.setSelected(Boolean.TRUE.equals(value));
                 editor = check;
-            } else if (property.type().isEnum()) {
+            } else if (!property.choices().isEmpty()) {
                 ComboBox<Object> select = new ComboBox<>();
-                select.getItems().addAll(property.type().getEnumConstants());
+                select.getItems().addAll(property.choices());
+                select.setConverter(new javafx.util.StringConverter<>() {
+                    @Override
+                    public String toString(Object choice) {
+                        return choice == null ? "" : message("form.label." + property.name() + "." + choice, choice.toString());
+                    }
+
+                    @Override
+                    public Object fromString(String label) {
+                        throw new UnsupportedOperationException("Choice inputs are not editable");
+                    }
+                });
                 select.setValue(value);
                 select.setMaxWidth(Double.MAX_VALUE);
                 editor = select;
             } else {
                 TextField text = property.input().password() ? new PasswordField() : new TextField();
-                text.setText(value == null ? "" : value.toString());
+                String display = value instanceof java.util.Date date ? Long.toString(date.getTime())
+                        : value instanceof com.tibudget.dto.AccountDto ? inputs.savedValues(Map.of(property.name(), value)).get(property.name()).toString()
+                        : value == null ? "" : value.toString();
+                text.setText(display);
                 text.setPromptText(property.type() == String.class ? interfaceText.get("inputs.enter", property.name()) : property.type().getSimpleName());
                 editor = text;
             }

@@ -181,7 +181,8 @@ class CollectorCliTest {
         assertTrue(outcome.complete());
         assertTrue(outcome.valid());
         assertEquals(1, outcome.otpCodesUsed());
-        assertFalse(Files.readString(config.workspace().resolve("diagnostics.log")).contains("123456"));
+        // A numeric value printed without a sensitive field name stays visible.
+        assertTrue(Files.readString(config.workspace().resolve("diagnostics.log")).contains("123456"));
         config = new HeadlessCollectRunner.Options(temp.resolve("invalid-otp"), scenario, false, true, true, 0, 0, 5000, new JsonObject(), counterparties, List.of("123"));
         assertEquals("IllegalArgumentException", runner.run(config).errorType());
     }

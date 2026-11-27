@@ -11,7 +11,7 @@ It does not reproduce the application's sandbox or domain restrictions.
 ## Requirements and installation
 
 Use **Java 21** and **Maven 3.9 or later**. The build uses the public
-`com.github.tibudget:tibudget-api:0.66` API with `provided` scope. Your collector
+`com.github.tibudget:tibudget-api:0.69` API with `provided` scope. Your collector
 must declare its own compatible API dependency; do not add two copies of the API
 under different Maven group IDs.
 
@@ -46,6 +46,44 @@ Replace `GIT_TAG_OR_COMMIT` with a tag or commit containing these changes.
 already exists. To try a local build first, run `mvn install` here and use
 `com.tibudget:tibudget-collector-test-utils:0.14-SNAPSHOT` in your collector.
 
+## JavaScript plugins
+
+The same simulator also runs an unpacked JavaScript plugin directory. It reads
+`main.js`, `manifest.json`, `logo.png` and `_locales/<locale>/messages.json`
+automatically. No Java service declaration or Node.js runtime is needed.
+
+The SDK and its bundled LinkeDOM parser come from the published npm package
+`@tibudget/collector-sdk`. Set `tibu.collector.sdk.version` in `pom.xml` to choose
+its version, then run `mvn verify` and restart the simulator. Maven downloads and
+packages it automatically; Node.js, npm and a local SDK checkout are not needed.
+The npm archive is cached under `target/collector-sdk/` until `mvn clean`.
+See [SDK version and runtime details](docs/javascript-plugins.md#runtime-parity-and-limits).
+
+From this repository on Linux or macOS, launch the desktop simulator with your plugin:
+
+```sh
+./simulate --plugin-dir /path/to/collector
+```
+
+The launcher uses the Maven wrapper to compile the project and prepare all dependencies,
+including JavaFX and the API, before starting Java. It also works after `mvn clean`.
+Use Java 21; set `JAVA_HOME` to select the same JDK for Maven and the simulator.
+
+Open **Settings** to enter the manifest inputs, then start a collect. The simulator
+uses its existing HTTP inspector, cookies, HAR recording, OTP dialog, counterparty
+lookup and PDF provider. Java collectors keep their existing launch command.
+
+For metadata inspection without a window or execution:
+
+```sh
+./simulate --headless describe --plugin-dir /path/to/collector
+```
+
+See [JavaScript plugins](docs/javascript-plugins.md) for the lifecycle, providers,
+input formats and headless commands. A skeleton that only exports an empty class
+can be inspected, but must implement `initialize(context)` and `collect()` before
+it can perform a collect.
+
 ## Packages and migration
 
 Implementation names start with the interface name, followed by the implementation detail:
@@ -57,6 +95,7 @@ Implementation names start with the interface name, followed by the implementati
 | `com.tibudget.test.runner` | Collect execution, inputs, saved state and resume checks |
 | `com.tibudget.test.scenario` | HAR scenario reading, audit and copies |
 | `com.tibudget.test.diagnostics` | Masking secrets in diagnostic text |
+| `com.tibudget.test.javascript` | JavaScript package metadata, QuickJS runtime and provider bridge |
 | `com.tibudget.test.cli` | Command-line arguments and JSON responses |
 | `com.tibudget.test.simulator` | JavaFX desktop window and HTTP previews |
 
@@ -179,6 +218,11 @@ to be repeatable; see [the scenario guide](docs/scenarios.md#make-the-test-repea
 HAR, HTML, cookie files, result JSON and settings may contain personal data or
 login tokens. Use synthetic or redacted test data before committing a scenario.
 Cookie files use Java serialization: only load files you created and trust.
+
+Diagnostic views and logs mask sensitive fields and remembered secret values.
+Values made only of digits are not remembered for global masking, so ordinary
+numbers such as recurrence intervals stay visible. Sensitive fields such as
+`password`, `token` and `otp` remain masked by name, including numeric values.
 
 ## Build and contribute
 

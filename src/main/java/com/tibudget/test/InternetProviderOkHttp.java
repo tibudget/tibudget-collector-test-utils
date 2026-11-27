@@ -15,6 +15,8 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * HTTP provider for local collector development and repeatable offline tests.
@@ -22,6 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * This provider does not apply the application's domain restrictions.
  */
 public class InternetProviderOkHttp implements InternetProvider {
+
+    private static final Logger LOGGER = Logger.getLogger(InternetProviderOkHttp.class.getName());
 
     private OkHttpClient client;
     private File downloadDir = new File("target/downloads/");
@@ -590,34 +594,50 @@ public class InternetProviderOkHttp implements InternetProvider {
     }
 
     private Response executeDownload(Request request, String operation, String forceContentType, String requestBody) throws IOException {
-        requestCount.incrementAndGet();
-        if (replayDir != null) {
-            return replay(operation, request.url().toString(), forceContentType, requestBody);
-        }
-
-        rateLimiter.acquire();
-        try (okhttp3.Response response = client.newCall(request).execute()) {
-
-            if (!response.isSuccessful()) {
-                throw new IOException("HTTP " + response.code());
+        int requestNumber = requestCount.incrementAndGet();
+        String context = "Download request " + requestNumber + " (" + request.method() + ", host " + request.url().host() + ")";
+        String step = replayDir == null ? "HTTP request" : "replay";
+        try {
+            if (replayDir != null) {
+                Response result = replay(operation, request.url().toString(), forceContentType, requestBody);
+                LOGGER.info(context + ": replay HTTP " + result.code);
+                return result;
             }
 
-            String contentType = response.header("Content-Type");
-            if (forceContentType != null) {
-                contentType = forceContentType;
+            rateLimiter.acquire();
+            try (okhttp3.Response response = client.newCall(request).execute()) {
+                MediaType receivedType = response.body() == null ? null : response.body().contentType();
+                String contentType = receivedType == null ? "unknown" : receivedType.type() + "/" + receivedType.subtype();
+                LOGGER.info(context + ": HTTP " + response.code() + ", content type " + contentType
+                        + ", declared bytes " + (response.body() == null ? 0 : response.body().contentLength())
+                        + ", redirected " + !request.url().equals(response.request().url()));
+                if (!response.isSuccessful()) {
+                    throw new IOException("HTTP " + response.code());
+                }
+                if (response.body() == null) {
+                    throw new IOException("Download response has no body");
+                }
+
+                step = "create download file";
+                String extension = guessExtension(forceContentType != null ? forceContentType : response.header("Content-Type"));
+                File out = File.createTempFile("dl_", "." + extension, initDownloadDir(downloadDir));
+
+                step = "read response and save download file";
+                long bytes;
+                try (InputStream in = response.body().byteStream(); OutputStream os = new FileOutputStream(out)) {
+                    bytes = in.transferTo(os);
+                }
+                LOGGER.info(context + ": saved " + bytes + " bytes");
+
+                step = "record download";
+                Response result = buildResponse(response, request.method(), out.getAbsolutePath());
+                recordIfEnabled(operation, request, result, out);
+                return result;
             }
-
-            String extension = guessExtension(contentType);
-            File out = File.createTempFile("dl_", "." + extension, initDownloadDir(downloadDir));
-
-            try (InputStream in = response.body().byteStream();
-                 OutputStream os = new FileOutputStream(out)) {
-                in.transferTo(os);
-            }
-
-            Response result = buildResponse(response, request.method(), out.getAbsolutePath());
-            recordIfEnabled(operation, request, result, out);
-            return result;
+        } catch (IOException | RuntimeException failure) {
+            // Log before a collector can replace the provider failure with a general document error.
+            LOGGER.log(Level.WARNING, context + " failed during " + step, failure);
+            throw failure;
         }
     }
 

@@ -6,6 +6,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonArray;
 import com.tibudget.api.CollectorPlugin;
+import com.tibudget.test.javascript.JavaScriptCollector;
 import com.tibudget.api.Input;
 import com.tibudget.api.exceptions.ParameterError;
 import com.tibudget.dto.MessageDto;
@@ -21,11 +22,15 @@ import java.util.*;
 import java.util.function.Supplier;
 
 /**
- * Read, validate and apply the collector's inherited {@link Input} declarations.
- * Use the documented getter/setter contract instead of writing private fields directly.
+ * Read, validate and apply Java {@link Input} declarations or JavaScript manifest fields.
+ * Java collectors retain their documented getter/setter contract.
  */
 public final class CollectorInputs {
-    private static final Gson JSON = new GsonBuilder().serializeNulls().create();
+    private static final Gson JSON = new GsonBuilder().serializeNulls()
+            .registerTypeAdapter(Date.class, (com.google.gson.JsonSerializer<Date>) (date, type, context) -> new com.google.gson.JsonPrimitive(date.getTime()))
+            .registerTypeAdapter(java.io.File.class, (com.google.gson.JsonSerializer<java.io.File>) (file, type, context) -> new com.google.gson.JsonPrimitive(file.getPath()))
+            .registerTypeAdapter(java.io.File.class, (com.google.gson.JsonDeserializer<java.io.File>) (value, type, context) -> new java.io.File(value.getAsString()))
+            .create();
     private final List<Property> properties = new ArrayList<>();
     private final Map<String, PropertyDescriptor> descriptors = new HashMap<>();
     private final Supplier<CollectorPlugin> factory;
@@ -35,6 +40,10 @@ public final class CollectorInputs {
         this.factory = factory;
         this.messages = messages;
         CollectorPlugin collector = factory.get();
+        if (collector instanceof JavaScriptCollector javascript) {
+            properties.addAll(javascript.plugin().inputs());
+            return;
+        }
         for (PropertyDescriptor descriptor : Introspector.getBeanInfo(collector.getClass()).getPropertyDescriptors()) descriptors.put(descriptor.getName(), descriptor);
         Set<String> names = new HashSet<>();
         for (Class<?> type = collector.getClass(); type != null; type = type.getSuperclass()) {
@@ -66,9 +75,16 @@ public final class CollectorInputs {
      */
     public void validate(Map<String, Object> values) throws Exception {
         CollectorPlugin candidate = factory.get();
-        apply(candidate, values);
-        List<MessageDto> errors = candidate.validate().stream().filter(message -> message.getType() == MessageDto.MessageType.ERROR).toList();
-        if (!errors.isEmpty()) throw new IllegalArgumentException(errors.stream().map(error -> message(error.getMessageKey(), error.getMessageKey())).reduce((first, next) -> first + "\n" + next).orElse("Invalid inputs"));
+        try {
+            apply(candidate, values);
+            List<MessageDto> errors = candidate.validate().stream().filter(message -> message.getType() == MessageDto.MessageType.ERROR).toList();
+            if (!errors.isEmpty()) {
+                throw new IllegalArgumentException(errors.stream().map(error -> message(error.getMessageKey(), error.getMessageKey()))
+                        .reduce((first, next) -> first + "\n" + next).orElse("Invalid inputs"));
+            }
+        } finally {
+            closeJavaScript(candidate);
+        }
     }
 
     public JsonArray schema() {
@@ -80,7 +96,7 @@ public final class CollectorInputs {
             input.addProperty("required", property.input.required());
             input.addProperty("password", property.input.password());
             input.addProperty("maxLength", property.input.maxlen());
-            if (property.type.isEnum()) input.add("choices", JSON.toJsonTree(property.type.getEnumConstants()));
+            if (!property.choices.isEmpty()) input.add("choices", JSON.toJsonTree(property.choices));
             schema.add(input);
         }
         return schema;
@@ -99,18 +115,40 @@ public final class CollectorInputs {
     public Map<String, Object> restore(JsonObject saved, DiagnosticRedactor redactor) throws Exception {
         Map<String, Object> values = new LinkedHashMap<>();
         for (Property property : properties) {
-            if (saved.has(property.name)) values.put(property.name, JSON.fromJson(saved.get(property.name), property.type));
+            if (!saved.has(property.name) && descriptors.containsKey(property.name)) {
+                continue;
+            }
+            Object value = property.defaultValue;
+            if (saved.has(property.name)) {
+                value = descriptors.containsKey(property.name) ? JSON.fromJson(saved.get(property.name), property.type)
+                        : com.tibudget.test.javascript.JavaScriptCollectorPackage.inputValue(saved.get(property.name), property.type);
+            }
+            values.put(property.name, value);
         }
         protect(values, redactor);
         CollectorPlugin candidate = factory.get();
-        apply(candidate, values);
-        if (candidate.validate().stream().anyMatch(message -> message.getType() == MessageDto.MessageType.ERROR)) {
-            throw new IllegalArgumentException("Saved inputs need validation in Settings");
+        try {
+            apply(candidate, values);
+            if (candidate.validate().stream().anyMatch(message -> message.getType() == MessageDto.MessageType.ERROR)) {
+                throw new IllegalArgumentException("Saved inputs need validation in Settings");
+            }
+            return values;
+        } finally {
+            closeJavaScript(candidate);
         }
-        return values;
+    }
+
+    private static void closeJavaScript(CollectorPlugin collector) {
+        if (collector instanceof JavaScriptCollector javascript) {
+            javascript.close();
+        }
     }
 
     public void apply(CollectorPlugin collector, Map<String, Object> values) throws Exception {
+        if (collector instanceof JavaScriptCollector javascript) {
+            javascript.configure(values);
+            return;
+        }
         for (Property property : properties) {
             if (!values.containsKey(property.name)) continue;
             try {
@@ -151,6 +189,9 @@ public final class CollectorInputs {
         if (text.isEmpty() && !input.required() && !type.isPrimitive()) return null;
         if (input.maxlen() >= 0 && text.length() > input.maxlen()) throw new IllegalArgumentException("Input exceeds its maximum length");
         if (type == String.class) return text;
+        if (type == Date.class) return new Date(Long.parseLong(text));
+        if (type == java.io.File.class) return new java.io.File(text);
+        if (type == com.tibudget.dto.AccountDto.class) return JSON.fromJson(text, type);
         try {
             if (type == char.class || type == Character.class) {
                 if (text.length() != 1) throw new IllegalArgumentException();
@@ -179,6 +220,9 @@ public final class CollectorInputs {
     /**
      * Describe an input using the {@link Input} contract and its default value.
      */
-    public record Property(String name, Class<?> type, Input input, Object defaultValue) {
+    public record Property(String name, Class<?> type, Input input, Object defaultValue, List<Object> choices) {
+        public Property(String name, Class<?> type, Input input, Object defaultValue) {
+            this(name, type, input, defaultValue, type.isEnum() ? List.of(type.getEnumConstants()) : List.of());
+        }
     }
 }

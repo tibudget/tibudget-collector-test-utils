@@ -3,6 +3,7 @@ package com.tibudget.test.runner;
 import com.tibudget.test.diagnostics.DiagnosticRedactor;
 import com.google.gson.*;
 import com.tibudget.api.*;
+import com.tibudget.test.javascript.JavaScriptCollector;
 import com.tibudget.dto.MessageDto;
 import com.tibudget.test.*;
 import okhttp3.OkHttpClient;
@@ -132,17 +133,26 @@ public final class HeadlessCollectRunner {
                 @Override public String find(String key, Double value) { return lookup(options.counterparties(), key, String.valueOf(value)); }
             };
             FutureTask<Boolean> task = new FutureTask<>(() -> {
-                collector.init(internet, counterparties, (channel, keyword, pattern, prompt) -> {
-                    if (channel == null) throw new IllegalArgumentException("OTP channel is required");
-                    if (!otp.hasNext()) throw new IllegalStateException("No configured OTP code remains");
-                    String code = otp.next();
-                    otpCodesUsed.incrementAndGet();
-                    if (pattern != null && !pattern.isBlank() && !code.matches(pattern)) throw new IllegalArgumentException("Configured OTP code does not match the requested pattern");
-                    return code;
-                }, new PDFToolsProviderPDFBox(), new HashMap<>(state.getSettings()), state.getAccounts(), state.getRecurringPayments());
-                inputs.apply(collector, values);
-                if (collector.validate().stream().anyMatch(message -> message.getType() == MessageDto.MessageType.ERROR)) throw new IllegalArgumentException("Collector input validation failed");
-                return collector.collect();
+                try {
+                    collector.init(internet, counterparties, (channel, keyword, pattern, prompt) -> {
+                        if (channel == null) throw new IllegalArgumentException("OTP channel is required");
+                        if (!otp.hasNext()) throw new IllegalStateException("No configured OTP code remains");
+                        String code = otp.next();
+                        otpCodesUsed.incrementAndGet();
+                        if (pattern != null && !pattern.isBlank() && !code.matches(pattern)) throw new IllegalArgumentException("Configured OTP code does not match the requested pattern");
+                        return code;
+                    }, new PDFToolsProviderPDFBox(), new HashMap<>(state.getSettings()), state.getAccounts(), state.getRecurringPayments());
+                    inputs.apply(collector, values);
+                    if (collector.validate().stream().anyMatch(message -> message.getType() == MessageDto.MessageType.ERROR)) throw new IllegalArgumentException("Collector input validation failed");
+                    if (collector instanceof JavaScriptCollector && collector.getOpenIdJSONConfiguration() != null) {
+                        throw new IllegalArgumentException("Headless OpenID sign-in is not supported");
+                    }
+                    return collector.collect();
+                } finally {
+                    if (collector instanceof JavaScriptCollector javascript) {
+                        javascript.close();
+                    }
+                }
             });
             Thread worker = new Thread(task, "tibu-headless-collect");
             worker.setDaemon(true);

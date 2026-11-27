@@ -7,6 +7,8 @@ import com.tibudget.test.runner.HeadlessCollectRunner;
 import com.tibudget.test.scenario.HarScenario;
 import com.google.gson.*;
 import com.tibudget.api.CollectorPlugin;
+import com.tibudget.test.javascript.JavaScriptCollector;
+import com.tibudget.test.javascript.JavaScriptCollectorPackage;
 import com.tibudget.test.*;
 
 import java.io.PrintStream;
@@ -28,10 +30,10 @@ public final class CollectorCli {
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().serializeNulls().create();
     private static final Set<String> FLAGS = Set.of("fresh", "record", "saved-inputs", "ignore-body");
     private static final Map<String, Set<String>> OPTIONS = Map.of(
-            "run", Set.of("collector", "workspace", "inputs", "inputs-env", "saved-inputs", "counterparties", "otp-env", "fresh", "record", "timeout-seconds", "report", "expect", "ignore"),
-            "replay", Set.of("collector", "workspace", "inputs", "inputs-env", "saved-inputs", "counterparties", "otp-env", "fresh", "timeout-seconds", "report", "expect", "ignore", "scenario", "stop-after", "fail-at", "ignore-body"),
-            "resume-check", Set.of("collector", "workspace", "inputs", "inputs-env", "saved-inputs", "counterparties", "otp-env", "timeout-seconds", "report", "ignore", "scenario", "continuations", "max-runs", "ignore-body"),
-            "describe", Set.of("collector", "report"),
+            "run", Set.of("collector", "plugin-dir", "workspace", "inputs", "inputs-env", "saved-inputs", "counterparties", "otp-env", "fresh", "record", "timeout-seconds", "report", "expect", "ignore"),
+            "replay", Set.of("collector", "plugin-dir", "workspace", "inputs", "inputs-env", "saved-inputs", "counterparties", "otp-env", "fresh", "timeout-seconds", "report", "expect", "ignore", "scenario", "stop-after", "fail-at", "ignore-body"),
+            "resume-check", Set.of("collector", "plugin-dir", "workspace", "inputs", "inputs-env", "saved-inputs", "counterparties", "otp-env", "timeout-seconds", "report", "ignore", "scenario", "continuations", "max-runs", "ignore-body"),
+            "describe", Set.of("collector", "plugin-dir", "report"),
             "stop", Set.of("workspace", "report"),
             "validate", Set.of("actual", "previous", "report"),
             "compare", Set.of("expected", "actual", "ignore", "report"),
@@ -91,9 +93,18 @@ public final class CollectorCli {
             code = switch (command) {
                 case "run", "replay", "resume-check" -> collect(command, options, report);
                 case "describe" -> {
-                    Supplier<CollectorPlugin> factory = factory(options.get("collector"));
+                    Supplier<CollectorPlugin> factory = factory(options);
                     report.add("inputs", new CollectorInputs(factory, null).schema());
-                    report.addProperty("openId", factory.get().getOpenIdJSONConfiguration() != null);
+                    CollectorPlugin described = factory.get();
+                    report.addProperty("openId", described.getOpenIdJSONConfiguration() != null);
+                    if (described instanceof JavaScriptCollector javascript) {
+                        report.addProperty("technology", "JAVASCRIPT");
+                        ResourceBundle messages = javascript.plugin().messages(Locale.getDefault());
+                        Map<String, String> translations = new TreeMap<>();
+                        messages.keySet().forEach(key -> translations.put(key, messages.getString(key)));
+                        report.add("messages", JSON.toJsonTree(translations));
+                        report.addProperty("icon", javascript.plugin().resource("logo.png").toString());
+                    }
                     yield 0;
                 }
                 case "stop" -> {
@@ -158,9 +169,10 @@ public final class CollectorCli {
 
     private static int collect(String command, Map<String, String> options, JsonObject report) throws Exception {
         if (options.containsKey("stop-after") && options.containsKey("fail-at")) throw new UsageException("Use stop-after or fail-at in a single replay.");
-        Supplier<CollectorPlugin> factory = factory(options.get("collector"));
+        Supplier<CollectorPlugin> factory = factory(options);
         CollectorPlugin collector = factory.get();
-        Path workspace = options.containsKey("workspace") ? Path.of(options.get("workspace")) : Path.of("target", "agent-simulator", collector.getClass().getName());
+        String collectorIdentity = collector instanceof JavaScriptCollector javascript ? javascript.plugin().identity() : collector.getClass().getName();
+        Path workspace = options.containsKey("workspace") ? Path.of(options.get("workspace")) : Path.of("target", "agent-simulator", collectorIdentity);
         if (command.equals("resume-check") && Files.exists(workspace)) throw new UsageException("Resume verification requires a new workspace.");
         options.putIfAbsent("report", workspace.resolve("report.json").toString());
         int sources = (options.containsKey("inputs") ? 1 : 0) + (options.containsKey("inputs-env") ? 1 : 0) + (options.containsKey("saved-inputs") ? 1 : 0);
@@ -169,7 +181,7 @@ public final class CollectorCli {
         if (options.containsKey("inputs")) inputs = readObject(Path.of(options.get("inputs")));
         else if (options.containsKey("inputs-env")) inputs = JsonParser.parseString(environment(options.get("inputs-env"))).getAsJsonObject();
         else if (options.containsKey("saved-inputs")) {
-            inputs = new EncryptedInputStore(Path.of(System.getProperty("user.home"), ".config", "tibudget", "simulator"), collector.getClass().getName()).load();
+            inputs = new EncryptedInputStore(Path.of(System.getProperty("user.home"), ".config", "tibudget", "simulator"), collectorIdentity).load();
         }
         JsonObject counterparties = options.containsKey("counterparties") ? readObject(Path.of(options.get("counterparties"))) : new JsonObject();
         List<String> codes = new ArrayList<>();
@@ -198,7 +210,15 @@ public final class CollectorCli {
         return code;
     }
 
-    private static Supplier<CollectorPlugin> factory(String name) throws Exception {
+    private static Supplier<CollectorPlugin> factory(Map<String, String> options) throws Exception {
+        String name = options.get("collector");
+        if (options.containsKey("plugin-dir")) {
+            if (name != null) {
+                throw new UsageException("Use --collector or --plugin-dir, not both.");
+            }
+            JavaScriptCollectorPackage plugin = new JavaScriptCollectorPackage(Path.of(options.get("plugin-dir")));
+            return plugin::createCollector;
+        }
         if (name != null) {
             var constructor = Class.forName(name).asSubclass(CollectorPlugin.class).getConstructor();
             return () -> {
