@@ -262,6 +262,13 @@ Dates use the Java timezone database; delays accept integers from 0 to 60000 and
 suspend through Kotlin coroutines, allowing cancellation without blocking the
 JavaScript thread. Native HTTP, OTP, PDF and DTO handling remain in Java.
 
+The desktop host resolves native calls without a payload, then reads each JSON
+response through a synchronous binding. This avoids a `quickjs-kt` 1.0.5 JNI
+leak when strings are passed directly to asynchronous promise resolvers. HTTP
+and delay calls still suspend normally, and concurrent calls keep separate
+response references. A native regression test transfers 96 MB of synthetic
+responses within the unchanged 64 MiB limit.
+
 All native access runs on one dedicated daemon thread. A runtime is closed after
 each collect or form validation. The last complete lifecycle snapshot supplies
 UI and result getters after it closes. Memory is limited to 64 MiB and stack to

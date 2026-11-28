@@ -26,6 +26,45 @@ class JavaScriptCollectorTest {
     @TempDir Path temporary;
 
     @Test
+    void releasesLargeProviderResponsesWithinTheNativeMemoryLimit() throws Exception {
+        Path directory = plugin("""
+                import { CollectorUtils } from 'tibu';
+                export default {
+                  initialize(context) { this.context = context; this.settings = context.settings; },
+                  async collect() {
+                    for (let index = 0; index < 48; index++) {
+                      const responses = await Promise.all([0, 1].map(offset =>
+                        this.context.internetProvider.get(`https://example.test/${index * 2 + offset}`)));
+                      for (let offset = 0; offset < responses.length; offset++) {
+                        const body = responses[offset].body;
+                        if (body.length !== 1000000 + String(index * 2 + offset).length + 2 ||
+                            !body.endsWith(`:${index * 2 + offset}é`)) throw new Error('Response mismatch');
+                      }
+                    }
+                    await CollectorUtils.sleep(1);
+                    this.settings.responses = '96';
+                    return true;
+                  }
+                };
+                """);
+        String content = "x".repeat(1_000_000);
+        AtomicInteger requests = new AtomicInteger();
+        OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+            requests.incrementAndGet();
+            String index = chain.request().url().encodedPath().substring(1);
+            return new okhttp3.Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(ResponseBody.create(content + ":" + index + "é", MediaType.parse("text/plain; charset=utf-8"))).build();
+        }).build();
+        try (JavaScriptCollector collector = new JavaScriptCollectorPackage(directory).createCollector()) {
+            collector.init(new InternetProviderOkHttp(client), null, null, null, Map.of(), List.of(), List.of());
+            collector.configure(Map.of("login", "synthetic", "password", "secret"));
+            assertTrue(collector.collect());
+            assertEquals(96, requests.get());
+            assertEquals("96", collector.getSettings().get("responses"));
+        }
+    }
+
+    @Test
     void reportsMissingManifestPropertiesByName() throws Exception {
         Path directory = plugin("export default class Empty {}");
         Path path = directory.resolve("manifest.json");
@@ -498,6 +537,33 @@ class JavaScriptCollectorTest {
         manifest.getAsJsonArray("inputs").get(4).getAsJsonObject().addProperty("defaultValue", "/etc/passwd");
         Files.writeString(manifestPath, manifest.toString());
         assertThrows(IllegalArgumentException.class, () -> new JavaScriptCollectorPackage(directory));
+    }
+
+    @Test
+    void rejectsNullAndUndefinedLifecycleResults() throws Exception {
+        for (String result : List.of("null", "undefined")) {
+            Path directory = plugin("""
+                    export default {
+                      initialize(context) {
+                        const run = globalThis.__tibuRuntime.run.bind(globalThis.__tibuRuntime);
+                        globalThis.__tibuRuntime.run = async () => {
+                          const response = JSON.parse(await run('validate'));
+                          response.value = %s;
+                          return JSON.stringify(response);
+                        };
+                      },
+                      async collect() { return true; },
+                      async initConnection(uri) { return uri; }
+                    };
+                    """.formatted(result));
+            try (JavaScriptCollector collector = new JavaScriptCollectorPackage(directory).createCollector()) {
+                CollectError collectError = assertThrows(CollectError.class, collector::collect);
+                assertEquals("JavaScript collector method collect returned null or undefined", collectError.getMessage());
+
+                CollectError connectionError = assertThrows(CollectError.class, () -> collector.initConnection(URI.create("com.tibudget://auth")));
+                assertEquals("JavaScript collector method initConnection returned null or undefined", connectionError.getMessage());
+            }
+        }
     }
 
     private Path plugin(String main) throws IOException {

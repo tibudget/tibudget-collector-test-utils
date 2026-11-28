@@ -112,12 +112,20 @@ public final class JavaScriptCollector implements CollectorPlugin, AutoCloseable
 
     @Override
     public boolean collect() throws CollectError, AccessDeny, TemporaryUnavailable, ConnectionFailure, ParameterError {
-        return run("collect", null).getAsBoolean();
+        JsonElement result = run("collect", null);
+        if (result == null || result.isJsonNull()) {
+            throw new CollectError("JavaScript collector method collect returned null or undefined");
+        }
+        return result.getAsBoolean();
     }
 
     @Override
     public String initConnection(URI uri) throws CollectError, AccessDeny, TemporaryUnavailable, ConnectionFailure, ParameterError {
-        return run("initConnection", uri.toString()).getAsString();
+        JsonElement result = run("initConnection", uri.toString());
+        if (result == null || result.isJsonNull()) {
+            throw new CollectError("JavaScript collector method initConnection returned null or undefined");
+        }
+        return result.getAsString();
     }
 
     private JsonElement run(String method, String argument) throws CollectError, AccessDeny, TemporaryUnavailable, ConnectionFailure, ParameterError {

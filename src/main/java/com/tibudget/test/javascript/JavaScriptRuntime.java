@@ -5,11 +5,17 @@ import com.dokar.quickjs.QuickJs_jniKt;
 import com.dokar.quickjs.binding.AsyncFunctionBinding;
 import com.dokar.quickjs.binding.FunctionBinding;
 import kotlin.Unit;
+import kotlin.ResultKt;
+import kotlin.coroutines.Continuation;
+import kotlin.coroutines.CoroutineContext;
+import kotlin.coroutines.intrinsics.IntrinsicsKt;
 import kotlinx.coroutines.*;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -23,22 +29,63 @@ final class JavaScriptRuntime implements AutoCloseable {
         return thread;
     }));
     private final QuickJs engine;
+    private final Map<Long, String> responses = new HashMap<>();
 
     JavaScriptRuntime(JavaScriptHostBridge bridge, AtomicBoolean stopRequested) throws Exception {
         engine = onThread(() -> {
             QuickJs runtime = QuickJs.Companion.create(dispatcher);
             runtime.setMemoryLimit(64L * 1024 * 1024);
             runtime.setMaxStackSize(512L * 1024);
-            runtime.defineBinding("__tibuHostCall", (AsyncFunctionBinding<String>) (args, continuation) -> {
-                if (args.length != 1 || !(args[0] instanceof String request)) {
+            // quickjs-kt 1.0.5 retains string arguments passed to an async promise resolver.
+            // Resolve with null, then transfer the response through a synchronous return value.
+            runtime.defineBinding("__tibuHostCallStart", (AsyncFunctionBinding<Object>) (args, continuation) -> {
+                if (args.length != 2 || !(args[0] instanceof Number id) || !(args[1] instanceof String request)) {
                     throw new IllegalArgumentException("Invalid collector provider call");
                 }
-                return bridge.call(request, continuation);
+                Continuation<String> completed = new Continuation<>() {
+                    @Override
+                    public CoroutineContext getContext() {
+                        return continuation.getContext();
+                    }
+
+                    @Override
+                    public void resumeWith(Object result) {
+                        try {
+                            ResultKt.throwOnFailure(result);
+                            responses.put(id.longValue(), (String) result);
+                            continuation.resumeWith(null);
+                        } catch (Throwable failure) {
+                            continuation.resumeWith(ResultKt.createFailure(failure));
+                        }
+                    }
+                };
+                Object result = bridge.call(request, completed);
+                if (result == IntrinsicsKt.getCOROUTINE_SUSPENDED()) return result;
+                responses.put(id.longValue(), (String) result);
+                return null;
+            });
+            runtime.defineBinding("__tibuHostCallResult", (FunctionBinding<String>) args -> {
+                if (args.length != 1 || !(args[0] instanceof Number id)) {
+                    throw new IllegalArgumentException("Invalid collector response reference");
+                }
+                String response = responses.remove(id.longValue());
+                if (response == null) throw new IllegalStateException("Collector response is unavailable");
+                return response;
             });
             runtime.defineBinding("__tibuShouldStop", (FunctionBinding<Boolean>) args -> stopRequested.get());
             return runtime;
         });
         try {
+            evaluate("""
+                    {
+                      let nextCall = 0;
+                      globalThis.__tibuHostCall = async request => {
+                        const id = ++nextCall;
+                        await __tibuHostCallStart(id, request);
+                        return __tibuHostCallResult(id);
+                      };
+                    }
+                    """, "tibu-host-bridge.js", false);
             evaluate(resource("tibu-collector-sdk.js"), "tibu-collector-sdk.js", false);
             addModule("tibu", """
                     const errors = globalThis.__tibuRuntime.errors;
@@ -113,6 +160,7 @@ final class JavaScriptRuntime implements AutoCloseable {
         try {
             onThread(() -> {
                 engine.close();
+                responses.clear();
                 return Unit.INSTANCE;
             });
         } catch (Exception failure) {
