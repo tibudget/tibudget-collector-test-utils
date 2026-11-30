@@ -262,6 +262,14 @@ Dates use the Java timezone database; delays accept integers from 0 to 60000 and
 suspend through Kotlin coroutines, allowing cancellation without blocking the
 JavaScript thread. Native HTTP, OTP, PDF and DTO handling remain in Java.
 
+SDK 0.1.1 adds `pdfToolsProvider.createFile(base64)`. It validates a standard base64
+PDF (header and decoded size up to 50 MiB), creates a temporary file and returns an
+opaque capability for text extraction and attachments. Unused created files are
+removed on close; files returned in DTOs remain available for import. The desktop
+bridge adapts this operation while its pinned Java API predates the default
+`PDFToolsProvider.createFile(String)` method in API 0.70-SNAPSHOT.
+The SDK 0.1.1 archive is currently built locally; npm publication is a separate step.
+
 The desktop host resolves native calls without a payload, then reads each JSON
 response through a synchronous binding. This avoids a `quickjs-kt` 1.0.5 JNI
 leak when strings are passed directly to asynchronous promise resolvers. HTTP
@@ -296,3 +304,14 @@ Request paths, query values, headers and bodies are not added to these messages.
 Unexpected JavaScript input validation failures are logged with their full Java
 exception, causes and available JavaScript stack before the form displays the
 validation error. Normal validation messages remain in the form.
+
+
+### Generic temporary files (SDK 0.1.2)
+
+`PDFToolsProvider.createFile(base64)` also accepts non-PDF bytes, including UTF-8 text
+attachments. The host decodes standard base64 without a data URL prefix, enforces
+50 MiB and returns an opaque reference to a temporary file. It does not infer or
+convert a document format; the file DTO must declare the real MIME type. Only PDF
+content can be passed to `extractText`. Unused created files are cleaned up on close;
+returned attachments remain available for import. The 0.1.1 local archive remains
+unchanged for PDF-only consumers. SDK 0.1.2 is built locally and not published.

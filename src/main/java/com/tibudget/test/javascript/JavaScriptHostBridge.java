@@ -10,6 +10,7 @@ import com.tibudget.dto.MessageDto;
 
 import java.io.*;
 import java.net.URL;
+import java.nio.file.Files;
 import kotlin.ResultKt;
 import kotlin.Unit;
 import kotlin.coroutines.Continuation;
@@ -26,6 +27,8 @@ import java.util.*;
  */
 final class JavaScriptHostBridge {
     private final Map<String, File> files = new HashMap<>();
+    private final Set<File> createdFiles = new HashSet<>();
+    private final Set<File> returnedFiles = new HashSet<>();
     final Gson gson;
     private Exception lastProviderFailure;
     private final InternetProvider internet;
@@ -48,7 +51,11 @@ final class JavaScriptHostBridge {
                     return new Date(value.getAsBigDecimal().longValueExact());
                 })
                 .registerTypeAdapter(File.class, (JsonSerializer<File>) (file, type, context) -> new JsonPrimitive(grant(file)))
-                .registerTypeAdapter(File.class, (JsonDeserializer<File>) (value, type, context) -> resolve(value.getAsString()))
+                .registerTypeAdapter(File.class, (JsonDeserializer<File>) (value, type, context) -> {
+                    File file = resolve(value.getAsString());
+                    returnedFiles.add(file);
+                    return file;
+                })
                 .registerTypeAdapter(URL.class, (JsonSerializer<URL>) (url, type, context) -> new JsonPrimitive(url.toExternalForm()))
                 .registerTypeAdapter(URL.class, (JsonDeserializer<URL>) (value, type, context) -> {
                     try {
@@ -116,6 +123,10 @@ final class JavaScriptHostBridge {
                 }
                 case "otp.getCode" -> require(otp).getCode(OTPProvider.Channel.valueOf(string(args, 0)), optional(args, 1), optional(args, 2), optional(args, 3));
                 case "pdf.extractText" -> require(pdf).extractText(resolve(string(args, 0)));
+                case "pdf.createFile" -> {
+                    require(pdf);
+                    yield createTemporaryFile(string(args, 0));
+                }
                 default -> throw new IllegalArgumentException("Unknown collector provider method");
             };
             response.addProperty("ok", true);
@@ -176,6 +187,9 @@ final class JavaScriptHostBridge {
      * Releases capabilities after the native runtime stops; returned DTO files remain valid host objects.
      */
     void close() {
+        for (File file : createdFiles) if (!returnedFiles.contains(file)) file.delete();
+        createdFiles.clear();
+        returnedFiles.clear();
         files.clear();
         lastProviderFailure = null;
     }
@@ -197,6 +211,31 @@ final class JavaScriptHostBridge {
         String reference = "tibu-file:" + UUID.randomUUID();
         files.put(reference, file);
         return reference;
+    }
+
+    /**
+     * Decodes base64 bytes before granting access to a temporary file.
+     */
+    private File createTemporaryFile(String base64) throws IOException {
+        if (base64.length() > 69_905_068) throw new IOException("File exceeds 50 MiB");
+        byte[] bytes;
+        try {
+            bytes = Base64.getDecoder().decode(base64);
+        } catch (IllegalArgumentException failure) {
+            throw new IOException("Invalid base64 content", failure);
+        }
+        if (bytes.length > 52_428_800) {
+            throw new IOException("File exceeds 50 MiB");
+        }
+        File temporary = File.createTempFile("tibu-file-", ".tmp");
+        try {
+            Files.write(temporary.toPath(), bytes);
+            createdFiles.add(temporary);
+            return temporary;
+        } catch (IOException failure) {
+            temporary.delete();
+            throw failure;
+        }
     }
 
     private File resolve(String reference) {

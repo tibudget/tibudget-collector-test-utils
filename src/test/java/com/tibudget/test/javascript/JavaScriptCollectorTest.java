@@ -26,6 +26,55 @@ class JavaScriptCollectorTest {
     @TempDir Path temporary;
 
     @Test
+    void createsInlinePdfCapabilitiesAndCleansOnlyUnusedFiles() throws Exception {
+        byte[] content;
+        try (var document = new org.apache.pdfbox.pdmodel.PDDocument(); var bytes = new ByteArrayOutputStream()) {
+            document.addPage(new org.apache.pdfbox.pdmodel.PDPage());
+            document.save(bytes);
+            content = bytes.toByteArray();
+        }
+        Path directory = plugin("""
+                export default {
+                  initialize(context) { Object.assign(this, context); },
+                  async collect() {
+                    const file = await this.pdfToolsProvider.createFile(this.configuration.login);
+                    await this.pdfToolsProvider.extractText(file);
+                    const unused = await this.pdfToolsProvider.createFile(this.configuration.login);
+                    await this.pdfToolsProvider.extractText(unused);
+                    const text = await this.pdfToolsProvider.createFile('TmV0ZmxpeCAxNCw5OSDigqw=');
+                    let rejected = false;
+                    try { await this.pdfToolsProvider.createFile('invalid-base64!'); } catch { rejected = true; }
+                    if (!rejected) throw new Error('Invalid PDF accepted');
+                    this.transactions = [{ id: 'invoice', accountUuid: 'account', type: 'PURCHASE', state: 'COMPLETED',
+                      dateTransaction: 1735689600000, dateValue: 1735689600000, amount: -12, currencyCode: 'EUR',
+                      files: [{ type: 'INVOICE', label: 'Synthetic invoice', contentType: 'application/pdf', file },
+                        { type: 'INVOICE', label: 'Synthetic text', contentType: 'text/plain', file: text }] }];
+                    return true;
+                  }
+                };
+                """);
+        List<File> observed = new ArrayList<>();
+        File textFile;
+        try (JavaScriptCollector collector = new JavaScriptCollectorPackage(directory).createCollector()) {
+            collector.init(null, null, null, file -> {
+                observed.add(file);
+                assertArrayEquals(content, Files.readAllBytes(file.toPath()));
+                return new PDFToolsProviderPDFBox().extractText(file);
+            }, Map.of(), List.of(), List.of());
+            collector.configure(Map.of("login", Base64.getEncoder().encodeToString(content), "password", "synthetic"));
+            assertTrue(collector.collect());
+            assertEquals(observed.getFirst(), collector.getTransactions().getFirst().getFiles().getFirst().getFile());
+            textFile = collector.getTransactions().getFirst().getFiles().get(1).getFile();
+        }
+        assertEquals(2, observed.size());
+        assertTrue(observed.getFirst().isFile());
+        assertFalse(observed.get(1).exists());
+        assertEquals("Netflix 14,99 €", Files.readString(textFile.toPath(), StandardCharsets.UTF_8));
+        Files.delete(textFile.toPath());
+        Files.delete(observed.getFirst().toPath());
+    }
+
+    @Test
     void releasesLargeProviderResponsesWithinTheNativeMemoryLimit() throws Exception {
         Path directory = plugin("""
                 import { CollectorUtils } from 'tibu';

@@ -30,7 +30,8 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <tibu.api.version>0.69</tibu.api.version>
-        <tibu.collector.sdk.version>0.1.0</tibu.collector.sdk.version>
+        <tibu.collector.sdk.version>0.1.2</tibu.collector.sdk.version>
+        <tibu.collector.sdk.archive>https://registry.npmjs.org/@tibudget/collector-sdk/-/collector-sdk-${tibu.collector.sdk.version}.tgz</tibu.collector.sdk.archive>
         <javafx.version>21.0.11</javafx.version>
         <gson.version>2.14.0</gson.version>
         <jsoup.version>1.23.2</jsoup.version>
@@ -141,7 +142,7 @@
                                 <property name="sdk.cache" value="${project.build.directory}/collector-sdk/${tibu.collector.sdk.version}" />
                                 <property name="sdk.resources" value="${project.build.directory}/generated-resources/collector-sdk" />
                                 <mkdir dir="${sdk.cache}" />
-                                <get src="https://registry.npmjs.org/@tibudget/collector-sdk/-/collector-sdk-${tibu.collector.sdk.version}.tgz" dest="${sdk.cache}/collector-sdk.tgz" skipexisting="true" maxtime="120" />
+                                <get src="${tibu.collector.sdk.archive}" dest="${sdk.cache}/collector-sdk.tgz" skipexisting="true" maxtime="120" />
                                 <untar src="${sdk.cache}/collector-sdk.tgz" dest="${sdk.cache}" compression="gzip">
                                     <patternset>
                                         <include name="package/dist/tibu-collector-sdk.js" />
